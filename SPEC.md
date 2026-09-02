@@ -720,6 +720,16 @@ change.
    reaches a known-shell state on a later slot, and therefore how much of its
    §3.3 "majority rule" guessing it replaces with knowledge. Nil in the base
    game, where it holds no phone.*
+9. **The Dealer's private future knowledge** — `ASSUMED` modelling choice, not
+   a game rule. When the Dealer uses a Burner Phone it learns a future shell we
+   never observe, and it may act on that knowledge several turns later, while we
+   move in between. Representing this exactly needs a belief state; expectimax
+   over `GameState` cannot express it, and branching on the phone's answer at
+   use time would be strategy fusion. Default: the index is recorded in
+   `dealer_knows` and supplies the Dealer's view only once it reaches the
+   chamber. See `docs/dealer-knowledge.md`. *Impact: Double or Nothing only, and
+   only when the Dealer holds a phone — but it biases `P(win)` upward, so M5
+   must measure the bias rather than assume it is small.*
 
 ---
 

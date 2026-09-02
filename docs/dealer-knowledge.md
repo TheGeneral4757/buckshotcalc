@@ -83,3 +83,88 @@ this argument stops working.
 - Add an M6 corpus entry for it: a position where the Dealer has glassed and we
   have not, whose value must equal the belief-weighted mixture of the two
   observable continuations — computed by hand, not by the solver.
+
+---
+
+## Addendum — public knowledge is not our knowledge
+
+*Written during M2, before M3. Binding on `dealer.py`.*
+
+The rule above says the Dealer's view is `dealer_knows`, full stop. That is
+right, but it is not yet enough to implement, because `dealer_knows` is a set of
+*indices* and the Dealer also knows things by counting. Splitting the two apart
+matters more than it first looks.
+
+Three tiers of knowledge exist in this game:
+
+1. **Public.** The load composition is revealed to both players before it is
+   loaded (§3.1), and every shell that is fired or ejected is observed by both.
+   So the number of live and blank shells remaining — `chamber.total_live()` and
+   `chamber.total_blank()` — is public, always, to both sides.
+2. **Ours, privately.** Slots we resolved with our own Glass, Phone, or
+   Inverter.
+3. **The Dealer's, privately.** Slots in `dealer_knows`.
+
+`ChamberState.slots` mixes tiers 1 and 2 and cannot distinguish them, because it
+is *our* view and has no reason to. That is fine — until `dealer.py` reads it.
+
+### The concrete failure
+
+Load `L1 B2`. We use the Magnifying Glass on slot 0: LIVE. Our pool is now
+`unknown_live=0, unknown_blank=2`, so `deduce()` fires and resolves slots 1 and 2
+to BLANK. **We now know the entire chamber.**
+
+The Dealer knows the multiset `{L, B, B}` and nothing else. Its `p_live` on
+slot 0 is 1/3.
+
+An implementation that asks `chamber.slots[0] is not None` to decide whether the
+Dealer knows the chambered shell gets this exactly backwards — and note that our
+*own* glass use is what made the Dealer look omniscient. That is the §7.3
+warning ("never leak our knowledge into its decisions") arriving through a door
+the spec does not name.
+
+### The rule
+
+`dealer.py` derives the Dealer's view rather than reading ours:
+
+```
+dealer_view(state) -> ChamberState:
+    same length as state.chamber
+    resolved at exactly the indices in state.dealer_knows
+    pool = public totals, minus the shells at those resolved indices
+    then deduce()   # the Dealer counts too — this generalizes
+                    # "knows_shell_when_one_remains" (§3.3) for free
+```
+
+Everything the Dealer legitimately knows falls out: its own reveals, plus
+count-closure over public totals. `knows_shell_when_one_remains` needs no
+special case — with one shell left the public pool is a single shell and
+`deduce()` resolves it.
+
+### The residual, and it is a real one
+
+`dealer_view` needs the *values* at `dealer_knows` indices. For slot 0 that is
+supplied by the lazy branch above. For a **future** slot it is not: only the
+Dealer's Burner Phone resolves one, and we never observe the answer.
+
+Exactly modelling that requires carrying a belief over the Dealer's private
+information across nodes where we act — a belief state, not a branch. Branching
+at phone-use time would reintroduce the strategy fusion this note exists to
+prevent, because the Dealer may sit on the answer for several turns while we
+move. Expectimax over `GameState` cannot represent it.
+
+So the exactness claim above is narrowed, honestly:
+
+> v1 is exact for the base game, and for Double or Nothing except when **the
+> Dealer** holds a Burner Phone.
+
+Default (SPEC.md §15.9): a Dealer phone marks the index in `dealer_knows`, and
+that index contributes to `dealer_view` only once it reaches slot 0, where lazy
+branching supplies the value. Its effect on the Dealer's count-closure at other
+slots is not modelled. This **understates** the Dealer, so it biases
+`P(win)` *upward* — the flattering direction, which is why it is written down
+here rather than left to be discovered. The effect is bounded: Double or Nothing
+only, Dealer must hold a phone, and it changes nothing unless count-closure
+would have fired early. **M5 must measure it** — a Monte Carlo cross-check
+restricted to Dealer-holds-phone positions puts a number on the bias instead of
+an argument.
