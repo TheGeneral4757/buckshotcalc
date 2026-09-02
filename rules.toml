@@ -1,0 +1,188 @@
+# BuckshotCalc — Game Rules Configuration
+# Gamble Limited Ltd — Internal. Confidential.
+#
+# AUTHORITATIVE SOURCE OF TRUTH for all game-dependent values.
+# The solver's output is only ever as correct as this file.
+#
+# Every entry carries a confidence level:
+#   VERIFIED - multiple independent sources agree
+#   LIKELY   - single credible source, no contradiction found
+#   ASSUMED  - our default, unconfirmed; see SPEC.md section 15
+#
+# Engine code MUST NOT hardcode anything that appears here.
+
+schema_version = 1
+
+# ---------------------------------------------------------------------------
+# Shell loading
+# ---------------------------------------------------------------------------
+
+[shells]
+min_total = 2                          # VERIFIED
+max_total = 8                          # VERIFIED
+min_live = 1                           # VERIFIED - always at least one of each
+min_blank = 1                          # VERIFIED
+even_total_splits_equally = true       # VERIFIED - even total => equal live/blank
+odd_total_differs_by_one = true        # VERIFIED - odd total => exactly one extra
+
+# ---------------------------------------------------------------------------
+# Health
+# ---------------------------------------------------------------------------
+
+[health]
+possible_max_hp = [2, 3, 4]            # VERIFIED
+equal_for_both_players = true          # VERIFIED
+resets_on_new_round = true             # VERIFIED
+carries_through_reload = true          # VERIFIED - health phase skipped on reload
+
+# ---------------------------------------------------------------------------
+# Items - global
+# ---------------------------------------------------------------------------
+
+[items]
+max_slots = 8                          # VERIFIED - cannot receive more at 8
+dealt_per_round_min = 2                # VERIFIED
+dealt_per_round_max = 5                # VERIFIED
+
+# Item sets by mode. Heads-up multiplayer excludes expired_medicine (vaulted)
+# and remote (requires 3+ players).
+base_items = ["cigarettes", "handcuffs", "beer", "handsaw", "magnifying_glass"]
+double_or_nothing_items = ["adrenaline", "expired_medicine", "burner_phone", "inverter"]
+multiplayer_items = ["adrenaline", "burner_phone", "inverter", "remote"]
+
+# ---------------------------------------------------------------------------
+# Item semantics
+# ---------------------------------------------------------------------------
+
+[items.cigarettes]
+heal = 1                               # VERIFIED
+usable_at_max_hp = true                # VERIFIED - consumes slot, no effect
+retains_turn = true
+
+[items.handcuffs]
+skips_opponent_turns = 1               # VERIFIED
+stackable_on_cuffed_target = false     # VERIFIED - operator-confirmed
+clears_at_end_of_round = true          # VERIFIED
+retains_turn = true
+
+[items.beer]
+ejects_chambered_shell = true          # VERIFIED
+reveals_ejected_shell = true           # VERIFIED - revealed as it ejects
+clears_sawed = true                    # VERIFIED - saw reverts on eject (wastes it)
+retains_turn = true
+
+[items.handsaw]
+damage = 2                             # VERIFIED - replaces base damage of 1
+# VERIFIED: reverts once the chambered shell is FIRED OR EJECTED.
+# It does NOT persist across turns. saw + beer is legal and wastes the saw -
+# the solver must model it as a real (losing) action sequence.
+consumed_on = ["shot_fired", "shell_ejected"]
+persists_across_turns = false
+stackable = false                      # cannot saw an already-sawed barrel
+retains_turn = true
+
+[items.magnifying_glass]
+reveals_slot = 0                       # VERIFIED - the chambered shell
+retains_turn = true
+
+[items.adrenaline]
+steals_opponent_item = true            # VERIFIED
+uses_stolen_item_immediately = true    # VERIFIED
+can_steal_adrenaline = false           # VERIFIED
+expiry_seconds = 10                    # VERIFIED - expires unused; not modeled
+retains_turn = true
+
+[items.expired_medicine]
+heal = 2                               # VERIFIED
+harm = 1                               # VERIFIED
+heal_probability = 0.5                 # VERIFIED - operator-confirmed 50/50
+can_be_lethal = true                   # the -1 may reduce HP to 0 and lose the round
+retains_turn = true
+
+[items.burner_phone]
+reveals_future_shell = true            # VERIFIED - never the chambered shell
+excludes_slot = 0                      # VERIFIED
+stacks = true                          # VERIFIED - multiple phones reveal more
+# LIKELY: index is RELATIVE to the current position, so ejecting a shell shifts
+# it. The sequence model in SPEC.md section 5 handles this automatically.
+index_is_relative = true
+retains_turn = true
+
+[items.inverter]
+inverts_chambered_shell = true         # VERIFIED
+# Inverting an UNRESOLVED shell is a chance node, not a flip - see SPEC.md 5.2.
+# It resolves the slot AND decrements the pool, changing the odds of every
+# remaining shell. A counts-only implementation cannot express this.
+resolves_slot_on_use = true
+retains_turn = true
+
+[items.remote]
+reverses_turn_order = true             # VERIFIED
+min_players = 3                        # VERIFIED - useless heads-up
+retains_turn = true
+
+# ---------------------------------------------------------------------------
+# The Dealer's deterministic policy
+# ---------------------------------------------------------------------------
+
+[dealer]
+# What the Dealer knows. It does NOT cheat and does NOT see the shell order.
+knows_shell_after_own_magnifying_glass = true    # VERIFIED
+knows_shell_when_one_remains = true              # VERIFIED
+learns_from_player_item_use = false              # VERIFIED - it does not "hear" your info
+
+# Shooting decision when the chambered shell is UNKNOWN ("majority rule").
+# VERIFIED across two independent sources.
+unknown_shell_more_live_shoots_player = true
+unknown_shell_more_blank_shoots_self = true
+unknown_shell_equal_coinflip = 0.5
+
+# Item usage conditions. Each is an IF AND ONLY IF.
+always_uses_handcuffs = true                     # VERIFIED
+uses_cigarettes_below_max_hp = true              # VERIFIED
+medicine_requires_below_max_hp = true            # VERIFIED
+medicine_requires_hp_at_least = 2                # VERIFIED - never risks self-kill
+uses_handsaw_only_when_shooting_player = true    # VERIFIED
+uses_beer_when_knows_blank_or_not_knows_live = true   # VERIFIED
+uses_inverter_only_when_knows_blank = true       # VERIFIED - flips it live to shoot you
+adrenaline_requires_wanted_item_not_held = true  # VERIFIED
+uses_glass_when_chambered_shell_unknown = true   # LIKELY - SPEC.md 15.1
+
+# ASSUMED - undocumented. Changes solver output; see SPEC.md 15.2.
+item_priority = [
+  "handcuffs",
+  "cigarettes",
+  "expired_medicine",
+  "magnifying_glass",
+  "burner_phone",
+  "beer",
+  "adrenaline",
+  "inverter",
+  "handsaw",
+]
+
+# ---------------------------------------------------------------------------
+# Turn and round mechanics
+# ---------------------------------------------------------------------------
+
+[turns]
+player_moves_first = true              # VERIFIED - first-move advantage every load
+blank_self_shot_retains_turn = true    # VERIFIED - repeatable indefinitely
+live_self_shot_ends_turn = true        # VERIFIED
+shooting_opponent_ends_turn = true     # VERIFIED - regardless of outcome
+base_damage = 1                        # VERIFIED
+
+[round]
+campaign_rounds_to_win = 3             # VERIFIED - 3 consecutive
+double_or_nothing_zero_hp_ends_run = true        # VERIFIED
+
+# ---------------------------------------------------------------------------
+# Solver tuning - ours, not the game's
+# ---------------------------------------------------------------------------
+
+[solver]
+max_items_per_turn = 6                 # ASSUMED - guards the adrenaline chain.
+                                       # When this cap binds the UI MUST warn.
+reload_fixedpoint_tolerance = 1e-6
+reload_table_cache = true
+redraw_budget_ms = 16

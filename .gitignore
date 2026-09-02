@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# solver artifacts
+.cache/
+*.reload_table
+sessions/*.jsonl
+
+temp/
