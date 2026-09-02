@@ -148,6 +148,12 @@ uses_inverter_only_when_knows_blank = true       # VERIFIED - flips it live to s
 adrenaline_requires_wanted_item_not_held = true  # VERIFIED
 uses_glass_when_chambered_shell_unknown = true   # LIKELY - SPEC.md 15.1
 
+# ASSUMED - undocumented. The Dealer's burner phone appears in item_priority
+# but SPEC.md 3.3 states no condition for it. Default by analogy with the
+# magnifying glass: use it whenever an unresolved future shell exists.
+# See SPEC.md 15.8.
+uses_burner_phone_when_future_shell_unknown = true   # ASSUMED
+
 # ASSUMED - undocumented. Changes solver output; see SPEC.md 15.2.
 item_priority = [
   "handcuffs",

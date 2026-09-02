@@ -30,6 +30,10 @@ already in the math.
 5. **Never leak the player's knowledge into the Dealer's decisions.** The Dealer
    knows a slot only if it resolved that slot itself (`GameState.dealer_knows`).
    This is the single easiest way to make every recommendation silently wrong.
+   Read [`docs/dealer-knowledge.md`](docs/dealer-knowledge.md) before touching
+   `dealer.py` or the chance-node logic in `solver.py` — it settles when to
+   branch on the Dealer's private information, and why branching at the wrong
+   moment inflates every reported win probability.
 
 ## Layout
 

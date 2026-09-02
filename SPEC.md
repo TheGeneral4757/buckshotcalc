@@ -711,6 +711,15 @@ change.
 7. **Double or Nothing health reset** — confirm health resets each round in DoN
    exactly as in the campaign. If it ever carried across rounds, the objective
    in §1.1 would need revisiting. *Impact: high if wrong, low probability.*
+8. **Dealer's Burner Phone condition** — `ASSUMED`. §3.3's item table states an
+   IF-AND-ONLY-IF for eight items, but `burner_phone` appears in §3.4's priority
+   order with no condition of its own. Default by analogy with the Magnifying
+   Glass: the Dealer uses it whenever it holds one and an unresolved future
+   shell exists. Config key `dealer.uses_burner_phone_when_future_shell_unknown`.
+   *Impact: moderate in Double or Nothing — it governs how often the Dealer
+   reaches a known-shell state on a later slot, and therefore how much of its
+   §3.3 "majority rule" guessing it replaces with knowledge. Nil in the base
+   game, where it holds no phone.*
 
 ---
 
