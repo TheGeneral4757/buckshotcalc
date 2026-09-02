@@ -15,10 +15,10 @@ you.
 
 ## Status
 
-**Specification approved; implementation not started.**
+**Specification approved; v1 implementation in progress.**
 
 - [`SPEC.md`](SPEC.md) — full engineering specification. Read this first.
-- [`rules.toml`](rules.toml) — authoritative game rules, with confidence levels
+- [`rules.toml`](buckshotcalc/rules.toml) — authoritative game rules, with confidence levels
   and sources. The solver is only as correct as this file.
 
 ## Design in one paragraph
