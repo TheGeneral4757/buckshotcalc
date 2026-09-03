@@ -154,6 +154,12 @@ uses_glass_when_chambered_shell_unknown = true   # LIKELY - SPEC.md 15.1
 # See SPEC.md 15.8.
 uses_burner_phone_when_future_shell_unknown = true   # ASSUMED
 
+# ASSUMED - SPEC.md 3.3 conditions the Dealer's adrenaline on the player holding
+# "an item it wants", without defining what it wants. Default: it wants item X
+# iff X is not adrenaline, it does not already hold X, and X's own dealer usage
+# condition would currently fire. See SPEC.md 15.10.
+adrenaline_wants_item_with_satisfied_condition = true   # ASSUMED
+
 # ASSUMED - undocumented. Changes solver output; see SPEC.md 15.2.
 item_priority = [
   "handcuffs",

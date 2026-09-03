@@ -190,6 +190,7 @@ class DealerConfig:
     uses_beer_when_knows_blank_or_not_knows_live: bool
     uses_inverter_only_when_knows_blank: bool
     adrenaline_requires_wanted_item_not_held: bool
+    adrenaline_wants_item_with_satisfied_condition: bool
     uses_glass_when_chambered_shell_unknown: bool
     uses_burner_phone_when_future_shell_unknown: bool
     item_priority: tuple[Item, ...]
@@ -581,6 +582,7 @@ def _load_dealer(table: dict) -> DealerConfig:
         "uses_beer_when_knows_blank_or_not_knows_live",
         "uses_inverter_only_when_knows_blank",
         "adrenaline_requires_wanted_item_not_held",
+        "adrenaline_wants_item_with_satisfied_condition",
         "uses_glass_when_chambered_shell_unknown",
         "uses_burner_phone_when_future_shell_unknown",
         "item_priority",
@@ -627,6 +629,9 @@ def _load_dealer(table: dict) -> DealerConfig:
         ),
         adrenaline_requires_wanted_item_not_held=_get(
             table, "adrenaline_requires_wanted_item_not_held", bool, path
+        ),
+        adrenaline_wants_item_with_satisfied_condition=_get(
+            table, "adrenaline_wants_item_with_satisfied_condition", bool, path
         ),
         uses_glass_when_chambered_shell_unknown=_get(
             table, "uses_glass_when_chambered_shell_unknown", bool, path

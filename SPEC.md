@@ -730,6 +730,19 @@ change.
    chamber. See `docs/dealer-knowledge.md`. *Impact: Double or Nothing only, and
    only when the Dealer holds a phone — but it biases `P(win)` upward, so M5
    must measure the bias rather than assume it is small.*
+10. **What the Dealer "wants" from Adrenaline** — `ASSUMED`. §3.3 conditions the
+   Dealer's Adrenaline on "the player holds an item it wants **and** it does not
+   already hold that item". The second clause is precise; the first is not —
+   nothing defines the want. Default: it wants item X iff X is not Adrenaline
+   (§3.2: Adrenaline cannot be stolen), it does not already hold X, and X's own
+   §3.3 usage condition would currently fire — i.e. it steals what it would
+   immediately use. Config key
+   `dealer.adrenaline_wants_item_with_satisfied_condition`. *Impact: moderate in
+   Double or Nothing. A looser want (steal anything) makes the Dealer strip our
+   rack faster and raises the value of spending dangerous items early, which is
+   §3.3's own listed exploit; a tighter one makes Adrenaline nearly dead in its
+   hands. The default sits between them and is the one consistent with every
+   other Dealer condition being an IF AND ONLY IF.*
 
 ---
 
