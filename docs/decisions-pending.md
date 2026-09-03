@@ -85,5 +85,9 @@ reduced-scale null propagate into anyone's confidence.
   positive**, i.e. the table systematically *undervalues* holding items into a
   reload. Direction settled; magnitude at shipped scale still unknown (blocked
   on decision 1). Recorded in SPEC §15.13 and in `sim/montecarlo.py`.
+- **SPEC §3.3's "beer in the Dealer's hands usually helps you"** — found in M6
+  to be position-dependent, with the sign flipping between a tied count and a
+  live majority. Recorded as SPEC §15.14; it is a correction to the advice,
+  not to the rules, so it needs no `rules.toml` key.
 - **Native (Rust) engine core** — considered and declined for v1; the reasoning
   and the conditions under which it could be revisited are in SPEC §7.7.

@@ -840,6 +840,33 @@ change.
    the net bias on `P(win)` is up or down depends on whether we or the Dealer
    hoard better, which is exactly what M5 must measure — this is the single
    most important thing for the Monte Carlo harness to check, ahead of §15.9.*
+14. **"Beer in the Dealer's hands usually helps you" is position-dependent** —
+   `LIKELY`, and narrower than §3.3's "Exploitable consequences" list states.
+   Found in M6, not assumed: matched positions differing only in whether the
+   Dealer holds a Beer give opposite signs. With a live majority remaining
+   (2L/1B, both at 3 HP) the Dealer's Beer helps us, 0.4167 -> 0.5000. At a
+   *tied* count (1L/1B) it hurts us, 0.5000 -> 0.4500.
+
+   The mechanism is specific and worth stating, because it is a property of
+   the Dealer's policy rather than of Beer. At a tied count §3.3 has the
+   Dealer flip a coin on its *target*, independently of the shell's true
+   value — so a quarter of the time it shoots itself with a live round and
+   another quarter it burns its turn on a self-inflicted blank. Both outcomes
+   are ours for free. Beer's own condition ("it does not know the shell is
+   live") fires unconditionally on an unresolved shell, so the Dealer ejects
+   *before* reaching that coin flip, converting its own worst mistakes into a
+   clean, correctly-targeted shot on the next shell. The Beer does not help
+   the Dealer aim; it removes the position in which the Dealer's policy was
+   about to misaim.
+
+   Nothing here contradicts §3.3's stated behaviour — the solver is
+   implementing both IF-AND-ONLY-IF conditions exactly — so this is a
+   correction to the *advice*, not to the rules, and it needs no `rules.toml`
+   key. The measured magnitudes were computed against §7.4's health-ratio
+   stand-in table rather than a converged `V_reload`, so treat the numbers as
+   illustrative and the sign as the finding. *Impact: operator-facing. §8's
+   analysis board should not tell a player that the Dealer's Beer is good
+   news for them without knowing the count; at parity it is the opposite.*
 
 ---
 
