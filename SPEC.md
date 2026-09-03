@@ -743,6 +743,40 @@ change.
    §3.3's own listed exploit; a tighter one makes Adrenaline nearly dead in its
    hands. The default sits between them and is the one consistent with every
    other Dealer condition being an IF AND ONLY IF.*
+11. **Who moves first after a mid-round reload** — `ASSUMED`. §3.1 step 4 says
+   "the player always moves first", and step 5 routes a reload back through the
+   item and loading phases into the main phase — which reads as the player
+   moving first on every fresh load, not only on a fresh round. Nothing states
+   it directly. Config key `round.player_moves_first_after_reload`. *Impact:
+   moderate and one-sided. The first mover on a fresh chamber holds a real
+   edge (a free blank self-shot chain is available to them first), so if this
+   is wrong every reload value is biased upward by roughly the size of that
+   edge, and reload values feed every non-terminal line in a long round.*
+12. **Whether handcuffs survive a reload** — `ASSUMED`. §3.2 says cuffs clear at
+   *end of round*; a reload is not the end of a round, so a cuff applied on the
+   last shell of a load could plausibly still deny the first turn of the next
+   one. Default: they clear. This is also what keeps §7.4's reload table
+   three-dimensional — a surviving cuff is state the key `(hp_player,
+   hp_dealer, max_hp)` cannot carry, and honouring it exactly would need a
+   fourth dimension. Config key `round.cuffs_clear_on_reload`. *Impact: low
+   frequency, high local magnitude. It only fires when the chamber empties on
+   the shot immediately after a cuff, but in those positions it swings a full
+   turn.*
+13. **The reload table ignores carried-over items** — `ASSUMED` modelling
+   choice, not a game rule, and the one place §7.4's design is knowingly
+   approximate. §3.1 step 5 sends a reload back through the item phase, where
+   both players are *dealt* 2–5 more items **on top of what they still hold**
+   (cap 8, §3.1 step 1). `V_reload` is keyed on health alone, so it cannot see
+   that rack: it values every reload as if both sides arrived empty-handed and
+   were dealt a fresh draw. Carrying items exactly would put two 10-dimensional
+   count vectors in the key and destroy the table. There is no config key —
+   like §15.9 this is a limit of expectimax over `GameState`, not a tunable.
+   *Impact: unsigned and potentially large. Hoarding items across a reload is
+   a real strategy, and the solver cannot see its payoff, so it will
+   systematically undervalue holding an item into an empty chamber. Whether
+   the net bias on `P(win)` is up or down depends on whether we or the Dealer
+   hoard better, which is exactly what M5 must measure — this is the single
+   most important thing for the Monte Carlo harness to check, ahead of §15.9.*
 
 ---
 

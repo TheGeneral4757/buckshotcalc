@@ -154,10 +154,86 @@ def test_turns_round_solver_fields_match_file():
     assert rules.turns.base_damage == 1
     assert rules.round_.campaign_rounds_to_win == 3
     assert rules.round_.double_or_nothing_zero_hp_ends_run is True
+    assert rules.round_.player_moves_first_after_reload is True
+    assert rules.round_.cuffs_clear_on_reload is True
     assert rules.solver.max_items_per_turn == 6
     assert rules.solver.reload_fixedpoint_tolerance == 1e-6
     assert rules.solver.reload_table_cache is True
     assert rules.solver.redraw_budget_ms == 16
+    assert rules.solver.reload_item_draw_samples == 64
+    assert rules.solver.reload_max_iterations == 64
+
+
+# ---------------------------------------------------------------------------
+# M4 additions (SPEC.md §15.11, §15.12): round.player_moves_first_after_reload,
+# round.cuffs_clear_on_reload, solver.reload_item_draw_samples,
+# solver.reload_max_iterations. Loader must reject the file in BOTH
+# directions: missing (old files without these keys) and unknown (typos).
+# ---------------------------------------------------------------------------
+
+
+def test_round_missing_player_moves_first_after_reload_raises(tmp_path: Path):
+    data = _load_real_dict()
+    del data["round"]["player_moves_first_after_reload"]
+    path = _write_toml(tmp_path, data)
+    with pytest.raises(RulesError, match="player_moves_first_after_reload"):
+        load_rules(path)
+
+
+def test_round_missing_cuffs_clear_on_reload_raises(tmp_path: Path):
+    data = _load_real_dict()
+    del data["round"]["cuffs_clear_on_reload"]
+    path = _write_toml(tmp_path, data)
+    with pytest.raises(RulesError, match="cuffs_clear_on_reload"):
+        load_rules(path)
+
+
+def test_round_unknown_key_raises(tmp_path: Path):
+    data = _load_real_dict()
+    data["round"]["some_typo_key"] = True
+    path = _write_toml(tmp_path, data)
+    with pytest.raises(RulesError, match="some_typo_key"):
+        load_rules(path)
+
+
+def test_solver_missing_reload_item_draw_samples_raises(tmp_path: Path):
+    data = _load_real_dict()
+    del data["solver"]["reload_item_draw_samples"]
+    path = _write_toml(tmp_path, data)
+    with pytest.raises(RulesError, match="reload_item_draw_samples"):
+        load_rules(path)
+
+
+def test_solver_missing_reload_max_iterations_raises(tmp_path: Path):
+    data = _load_real_dict()
+    del data["solver"]["reload_max_iterations"]
+    path = _write_toml(tmp_path, data)
+    with pytest.raises(RulesError, match="reload_max_iterations"):
+        load_rules(path)
+
+
+def test_solver_unknown_key_raises(tmp_path: Path):
+    data = _load_real_dict()
+    data["solver"]["some_typo_key"] = 1
+    path = _write_toml(tmp_path, data)
+    with pytest.raises(RulesError, match="some_typo_key"):
+        load_rules(path)
+
+
+def test_reload_item_draw_samples_below_one_raises(tmp_path: Path):
+    data = _load_real_dict()
+    data["solver"]["reload_item_draw_samples"] = 0
+    path = _write_toml(tmp_path, data)
+    with pytest.raises(RulesError, match="reload_item_draw_samples"):
+        load_rules(path)
+
+
+def test_reload_max_iterations_below_one_raises(tmp_path: Path):
+    data = _load_real_dict()
+    data["solver"]["reload_max_iterations"] = 0
+    path = _write_toml(tmp_path, data)
+    with pytest.raises(RulesError, match="reload_max_iterations"):
+        load_rules(path)
 
 
 # ---------------------------------------------------------------------------

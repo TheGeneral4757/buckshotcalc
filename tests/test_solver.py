@@ -1,0 +1,819 @@
+"""Tests for buckshotcalc.engine.solver (SPEC.md §7, M4 acceptance)."""
+
+from __future__ import annotations
+
+import random
+
+import pytest
+
+from buckshotcalc.engine.actions import ActionKind
+from buckshotcalc.engine.dealer import dealer_step
+from buckshotcalc.engine.rules import Rules, default_rules, load_rules
+from buckshotcalc.engine.solver import Solver
+from buckshotcalc.engine.state import (
+    ChamberState,
+    GameMode,
+    GameState,
+    Item,
+    ItemCounts,
+    Player,
+)
+from tests.test_rules import _load_real_dict, _write_toml
+from tests.test_state import random_chamber_state
+
+RULES = default_rules()
+WASTE_EPS = 1e-9
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _all_reload_keys(rules: Rules) -> list[tuple[int, int, int]]:
+    return [
+        (hp_p, hp_d, max_hp)
+        for max_hp in rules.health.possible_max_hp
+        for hp_p in range(1, max_hp + 1)
+        for hp_d in range(1, max_hp + 1)
+    ]
+
+
+def _health_ratio_table(rules: Rules) -> dict[tuple[int, int, int], float]:
+    """A simple, EXACT closed-form stand-in for the real (slow, sampled)
+    fixed point: `hp_player / (hp_player + hp_dealer)`.
+
+    Injected directly into `Solver._reload_table` so the fast suite never
+    triggers `_compute_reload_table` (which is slow by construction — see
+    the `slow`-marked tests below). Because it's a plain closed-form
+    function, hand-computed arithmetic against it is exact, and it exercises
+    exactly the same recursion/memo code path a real table would.
+    """
+    return {key: key[0] / (key[0] + key[1]) for key in _all_reload_keys(rules)}
+
+
+def _stub_solver(rules: Rules = RULES, mode: GameMode = GameMode.BASE) -> Solver:
+    solver = Solver(rules, mode)
+    solver._reload_table = _health_ratio_table(rules)
+    return solver
+
+
+def _state(
+    live: int,
+    blank: int,
+    hp: tuple[int, int],
+    turn: Player,
+    max_hp: int = 3,
+    items: tuple[ItemCounts, ItemCounts] | None = None,
+    sawed: bool = False,
+    cuffed: tuple[bool, bool] = (False, False),
+    dealer_knows: frozenset[int] = frozenset(),
+) -> GameState:
+    chamber = ChamberState.create(tuple([None] * (live + blank)), live, blank)
+    return GameState.create(
+        chamber=chamber,
+        hp=hp,
+        max_hp=max_hp,
+        turn=turn,
+        items=items,
+        sawed=sawed,
+        cuffed=cuffed,
+        dealer_knows=dealer_knows,
+    )
+
+
+def _items(**by_config_name: int) -> ItemCounts:
+    return ItemCounts.of(**by_config_name)
+
+
+def _custom_rules(tmp_path, overrides: dict[str, object]) -> Rules:
+    """Load a copy of the real `rules.toml` with dotted-path `overrides` applied.
+
+    e.g. `{"solver.reload_item_draw_samples": 2}`. Reuses M1's TOML
+    round-trip helpers from `tests/test_rules.py` rather than duplicating
+    them.
+    """
+    data = _load_real_dict()
+    for dotted, value in overrides.items():
+        *path, leaf = dotted.split(".")
+        table = data
+        for key in path:
+            table = table[key]
+        table[leaf] = value
+    path = _write_toml(tmp_path, data)
+    return load_rules(path)
+
+
+TINY_OVERRIDES: dict[str, object] = {
+    "shells.max_total": 2,
+    "items.dealt_per_round_min": 0,
+    "items.dealt_per_round_max": 1,
+    "solver.reload_item_draw_samples": 2,
+    "solver.reload_max_iterations": 3,
+    "solver.reload_table_cache": False,
+    "health.possible_max_hp": [2],
+}
+
+SMALL_OVERRIDES: dict[str, object] = {
+    "shells.max_total": 3,
+    "items.dealt_per_round_min": 0,
+    "items.dealt_per_round_max": 1,
+    "solver.reload_item_draw_samples": 4,
+    "solver.reload_max_iterations": 6,
+    "solver.reload_fixedpoint_tolerance": 1e-3,
+    "solver.reload_table_cache": False,
+}
+
+
+# ---------------------------------------------------------------------------
+# Hand-computed exact values (SPEC.md §12.3) — all against the closed-form
+# health-ratio reload stub above, so the arithmetic below is exact and
+# decoupled from the (separately tested) real fixed point.
+# ---------------------------------------------------------------------------
+
+
+def test_l1_b0_guaranteed_live():
+    """One shell, guaranteed live. hp=(3,3), max_hp=3, player to move.
+
+    SHOOT_OPPONENT: live for certain -> dealer hp 3-1=2, chamber empties ->
+    reload_value(3, 2, 3) = 3/5 = 0.6.
+    SHOOT_SELF: live for certain -> player hp 3-1=2, chamber empties ->
+    reload_value(2, 3, 3) = 2/5 = 0.4.
+    Best action is SHOOT_OPPONENT at exactly 0.6.
+    """
+    solver = _stub_solver()
+    state = _state(live=1, blank=0, hp=(3, 3), turn=Player.PLAYER)
+    result = solver.evaluate(state)
+    assert result.value == pytest.approx(0.6)
+    by_kind = {c.action.kind: c.value for c in result.children}
+    assert by_kind[ActionKind.SHOOT_OPPONENT] == pytest.approx(0.6)
+    assert by_kind[ActionKind.SHOOT_SELF] == pytest.approx(0.4)
+
+
+def test_l0_b1_guaranteed_blank_free_turn():
+    """One shell, guaranteed blank. SHOOT_SELF pops it, turn retained, chamber
+    empties immediately (no further live shell to resolve) ->
+    reload_value(3, 3, 3) = 0.5. SHOOT_OPPONENT: blank ends the turn
+    regardless (SPEC.md §6.1) and also empties the chamber ->
+    reload_value(3, 3, 3) = 0.5 too (both HPs are unaffected by a blank).
+    Both actions tie at exactly 0.5, and neither is `wasted`.
+    """
+    solver = _stub_solver()
+    state = _state(live=0, blank=1, hp=(3, 3), turn=Player.PLAYER)
+    result = solver.evaluate(state)
+    assert result.value == pytest.approx(0.5)
+    for child in result.children:
+        assert child.value == pytest.approx(0.5)
+        assert child.wasted is False
+
+
+def test_l1_b1_at_one_hp():
+    """Two shells, one live one blank, hp=(1,1). Worked by hand:
+
+    SHOOT_SELF: p_live=0.5.
+      - live (0.5): player dies -> value 0.0.
+      - blank (0.5): shell resolves+pops; the pool empties to (0,0) so
+        `deduce()` forces the remaining slot LIVE. Turn retained. The
+        successor is a fresh player node with a KNOWN live chambered shell
+        and hp still (1,1): SHOOT_OPPONENT there is certain-live -> dealer
+        dies -> 1.0 (beats SHOOT_SELF there, which is certain suicide -> 0.0).
+        So this branch's value is 1.0.
+      Total: 0.5*0.0 + 0.5*1.0 = 0.5.
+
+    SHOOT_OPPONENT: p_live=0.5, turn always passes here.
+      - live (0.5): dealer dies -> value 1.0.
+      - blank (0.5): same deduction leaves a KNOWN live shell, turn now
+        DEALER's. Public shell counts close the Dealer's own view to the
+        same known-live shell (`dealer_view`'s count-closure — the
+        `docs/dealer-knowledge.md` addendum's `knows_shell_when_one_remains`
+        falling out "for free"), so the Dealer's policy shoots the player
+        (deterministic, no coinflip) for 1 damage -> player dies -> 0.0.
+      Total: 0.5*1.0 + 0.5*0.0 = 0.5.
+
+    Both root actions tie at exactly 0.5.
+    """
+    solver = _stub_solver()
+    state = _state(live=1, blank=1, hp=(1, 1), turn=Player.PLAYER)
+    result = solver.evaluate(state)
+    assert result.value == pytest.approx(0.5)
+    for child in result.children:
+        assert child.value == pytest.approx(0.5)
+
+
+def test_terminal_dealer_dead_beats_player_dead():
+    """SPEC.md §7.1's terminal order: Dealer HP <= 0 is checked before Player HP <= 0.
+
+    Both reaching 0 in the same state is otherwise unreachable through real
+    play, but the ORDER is directly testable by constructing the state.
+    """
+    solver = _stub_solver()
+    state = _state(live=1, blank=1, hp=(0, 0), turn=Player.PLAYER)
+    assert solver.value(state) == 1.0
+
+
+def test_dealer_dead_alone_is_win():
+    solver = _stub_solver()
+    state = _state(live=1, blank=1, hp=(2, 0), turn=Player.PLAYER)
+    assert solver.value(state) == 1.0
+
+
+def test_player_dead_alone_is_loss():
+    solver = _stub_solver()
+    state = _state(live=1, blank=1, hp=(0, 2), turn=Player.PLAYER)
+    assert solver.value(state) == 0.0
+
+
+# ---------------------------------------------------------------------------
+# Range: values stay in [0, 1] over random legal positions, both seats.
+# ---------------------------------------------------------------------------
+
+
+def test_value_in_range_random_positions():
+    solver = _stub_solver()
+    rng = random.Random(12345)
+    checked = 0
+    for _ in range(200):
+        chamber = random_chamber_state(rng, max_len=5)
+        if chamber.is_empty:
+            continue
+        hp = (rng.randint(1, 3), rng.randint(1, 3))
+        turn = rng.choice([Player.PLAYER, Player.DEALER])
+        state = GameState.create(chamber=chamber, hp=hp, max_hp=3, turn=turn)
+        value = solver.value(state)
+        assert -1e-9 <= value <= 1.0 + 1e-9
+        checked += 1
+    assert checked > 50  # sanity: the loop actually exercised real positions
+
+
+def test_value_in_range_with_items_and_flags():
+    solver = _stub_solver()
+    rng = random.Random(999)
+    for _ in range(50):
+        chamber = random_chamber_state(rng, max_len=4)
+        if chamber.is_empty:
+            continue
+        hp = (rng.randint(1, 3), rng.randint(1, 3))
+        turn = rng.choice([Player.PLAYER, Player.DEALER])
+        items = (
+            _items(cigarettes=rng.randint(0, 1), handcuffs=rng.randint(0, 1)),
+            _items(beer=rng.randint(0, 1), magnifying_glass=rng.randint(0, 1)),
+        )
+        chambered_known = bool(chamber.slots) and chamber.slots[0] is not None
+        sawed = rng.choice([True, False]) if chambered_known else False
+        state = GameState.create(
+            chamber=chamber, hp=hp, max_hp=3, turn=turn, items=items, sawed=sawed
+        )
+        value = solver.value(state)
+        assert 0.0 - 1e-9 <= value <= 1.0 + 1e-9
+
+
+# ---------------------------------------------------------------------------
+# Both seats at the root — M2 shipped a seat bug once; do not repeat it.
+# ---------------------------------------------------------------------------
+
+
+def test_dealer_turn_root_known_live_shoots_player():
+    """Dealer to move, chambered shell KNOWN live (via public count-closure):
+    deterministic dealer policy shoots the player for 1 damage, ending the
+    round if that's lethal.
+    """
+    solver = _stub_solver()
+    state = _state(live=1, blank=0, hp=(1, 3), turn=Player.DEALER)
+    assert solver.value(state) == 0.0  # certain lethal shot at the player
+
+
+def test_dealer_turn_root_matches_reload_after_known_shot():
+    solver = _stub_solver()
+    state = _state(live=1, blank=0, hp=(3, 1), turn=Player.DEALER)
+    # Dealer (hp 1) knows the shell is live -> shoots player (hp 3 -> 2) ->
+    # chamber empties -> reload_value(2, 1, 3) = 2/3 under the stub table.
+    assert solver.value(state) == pytest.approx(2 / 3)
+
+
+def test_dealer_turn_root_evaluate_has_no_children():
+    """`SearchResult.children` is empty at a Dealer node (pinned contract)."""
+    solver = _stub_solver()
+    state = _state(live=1, blank=1, hp=(3, 3), turn=Player.DEALER)
+    result = solver.evaluate(state)
+    assert result.children == ()
+
+
+def test_terminal_root_evaluate_has_no_children():
+    solver = _stub_solver()
+    state = _state(live=1, blank=1, hp=(0, 3), turn=Player.PLAYER)
+    result = solver.evaluate(state)
+    assert result.children == ()
+    assert result.value == 0.0
+
+
+# ---------------------------------------------------------------------------
+# evaluate() agreement: value matches, children sorted descending, wasted
+# set exactly on strictly-worse children.
+# ---------------------------------------------------------------------------
+
+
+def test_evaluate_agrees_with_value_and_is_sorted():
+    solver = _stub_solver()
+    rng = random.Random(42)
+    for _ in range(30):
+        chamber = random_chamber_state(rng, max_len=4)
+        if chamber.is_empty:
+            continue
+        hp = (rng.randint(1, 3), rng.randint(1, 3))
+        state = GameState.create(chamber=chamber, hp=hp, max_hp=3, turn=Player.PLAYER)
+        result = solver.evaluate(state)
+        assert result.value == pytest.approx(solver.value(state))
+        values = [c.value for c in result.children]
+        assert values == sorted(values, reverse=True)
+        if result.children:
+            best = result.children[0].value
+            assert best == pytest.approx(result.value)
+            for child in result.children:
+                expected_wasted = child.value < best - WASTE_EPS
+                assert child.wasted == expected_wasted
+
+
+def test_evaluate_wasted_marks_strictly_worse_action():
+    """An item whose USE strictly underperforms the best line is flagged `✗`.
+
+    L1 B0 at full health, player also holds Beer: the chambered shell is
+    guaranteed live, so ejecting it with Beer discards a certain kill
+    (Beer never fires a shot — it only reveals+ejects) in favour of a
+    reload at unchanged HP, worth exactly `reload_value(3, 3, 3) = 0.5`
+    under the stub table — strictly less than SHOOT_OPPONENT's certain-kill
+    line at `reload_value(3, 2, 3) = 0.6` (see `test_l1_b0_guaranteed_live`).
+    A genuinely free, no-downside item (e.g. Cigarettes at max HP, or the
+    Magnifying Glass) can never be strictly `wasted` under this codebase's
+    definition — it weakly dominates skipping it — so Beer-on-a-known-kill
+    is the right corpus entry for `✗`, not a no-op heal.
+    """
+    solver = _stub_solver()
+    state = _state(
+        live=1,
+        blank=0,
+        hp=(3, 3),
+        turn=Player.PLAYER,
+        items=(_items(beer=1), ItemCounts.empty()),
+    )
+    result = solver.evaluate(state)
+    by_kind = {(c.action.kind, c.action.item): c for c in result.children}
+    beer_child = by_kind[(ActionKind.USE, Item.BEER)]
+    shoot_child = by_kind[(ActionKind.SHOOT_OPPONENT, None)]
+    assert beer_child.value == pytest.approx(0.5)
+    assert shoot_child.value == pytest.approx(0.6)
+    assert shoot_child.value > beer_child.value
+    assert beer_child.wasted is True
+    assert shoot_child.wasted is False
+
+
+# ---------------------------------------------------------------------------
+# SPEC.md §3.3's first exploit: more blanks than lives -> the Dealer shoots
+# itself, so spending handcuffs on it buys nothing.
+# ---------------------------------------------------------------------------
+
+
+def test_dont_waste_handcuffs_exploit_direction():
+    """L1 B3 (more blanks than lives), player holds only handcuffs.
+
+    The Dealer's majority-rule policy is deterministic here (3 blank > 1
+    live -> shoots itself), so cuffing it away denies it nothing it
+    wouldn't already have denied itself. The solver must not need the
+    handcuffs to reach its own best value: some non-cuffing action ties or
+    beats USE(HANDCUFFS), i.e. handcuffs are never *required* for the
+    optimum. (Measured: in this exact position they tie exactly, which is
+    the strongest form of "wasted" — spending the item buys literally
+    nothing — but the direction asserted here, "no worse to skip it", is
+    what SPEC.md §3.3's exploit actually claims and is the assertion this
+    test relies on.)
+    """
+    solver = _stub_solver()
+    state = _state(
+        live=1,
+        blank=3,
+        hp=(3, 1),
+        turn=Player.PLAYER,
+        items=(_items(handcuffs=1), ItemCounts.empty()),
+    )
+    result = solver.evaluate(state)
+    by_kind = {(c.action.kind, c.action.item): c for c in result.children}
+    cuffs_child = by_kind[(ActionKind.USE, Item.HANDCUFFS)]
+    non_cuffing = [c for c in result.children if c.action.item is not Item.HANDCUFFS]
+    assert non_cuffing, "expected at least one non-cuffing action"
+    assert max(c.value for c in non_cuffing) >= cuffs_child.value - WASTE_EPS
+
+
+# ---------------------------------------------------------------------------
+# item cap (SPEC.md §7.5)
+# ---------------------------------------------------------------------------
+
+
+def test_cap_reached_flag_true_when_cap_binds(tmp_path):
+    """A rules variant with `max_items_per_turn=1` lets exactly one item use
+    through; a state holding two more (still-legal) items past that point
+    must report `cap_reached=True` at the node where the cap bites.
+    """
+    rules = _custom_rules(tmp_path, {"solver.max_items_per_turn": 1})
+    solver = _stub_solver(rules)
+    state = _state(
+        live=1,
+        blank=0,
+        hp=(3, 3),
+        turn=Player.PLAYER,
+        items=(_items(cigarettes=1, handcuffs=1), ItemCounts.empty()),
+        # Charge the counter to the cap directly (a plain field value, not a
+        # reimplemented transition) so the state under test is itself the
+        # node where the cap has just bound, rather than depending on a
+        # chosen action sequence reaching it.
+    )
+    state = state.with_items_used_this_turn(1)
+    result = solver.evaluate(state)
+    assert result.cap_reached is True
+
+
+def test_cap_reached_flag_false_without_binding():
+    solver = _stub_solver()
+    state = _state(live=1, blank=0, hp=(3, 3), turn=Player.PLAYER)
+    result = solver.evaluate(state)
+    assert result.cap_reached is False
+
+
+# ---------------------------------------------------------------------------
+# Memo hygiene
+# ---------------------------------------------------------------------------
+
+
+def test_value_idempotent_and_memo_only_grows_on_new_states():
+    solver = _stub_solver()
+    state = _state(live=1, blank=1, hp=(2, 2), turn=Player.PLAYER)
+    v1 = solver.value(state)
+    size_after_first = len(solver._memo)
+    v2 = solver.value(state)
+    assert v1 == v2
+    assert len(solver._memo) == size_after_first  # second call is all memo hits
+
+
+def test_memo_hygiene_across_independently_tabled_solver_instances():
+    """Two `Solver` instances, same rules/mode, deliberately different reload
+    tables: each instance's memo must reflect only its own table, never leak
+    into (or be poisoned by) another instance's.
+
+    This is the closest testable proxy for "solving a position, then again
+    after a reload-table rebuild" that the pinned API supports: a `Solver`
+    is documented to be valid for exactly one `(rules, mode)` lifetime, so a
+    genuine table rebuild is modeled as a fresh instance, not in-place
+    mutation of a live one.
+    """
+    state = _state(live=1, blank=0, hp=(2, 2), turn=Player.PLAYER)
+    keys = _all_reload_keys(RULES)
+
+    s1 = Solver(RULES, GameMode.BASE)
+    s1._reload_table = {k: 0.1 for k in keys}
+    v1 = s1.value(state)
+
+    s2 = Solver(RULES, GameMode.BASE)
+    s2._reload_table = {k: 0.9 for k in keys}
+    v2 = s2.value(state)
+
+    assert v1 == pytest.approx(0.1)
+    assert v2 == pytest.approx(0.9)
+    assert v1 != v2
+
+
+# ---------------------------------------------------------------------------
+# reload_value: out-of-table lookups, no-legal-actions assertion sanity
+# ---------------------------------------------------------------------------
+
+
+def test_reload_value_outside_table_raises():
+    solver = _stub_solver()
+    with pytest.raises(KeyError):
+        solver.reload_value(999, 1, 3)
+
+
+# ---------------------------------------------------------------------------
+# Determinism (fast: uses a tiny rules variant, not the shipped defaults)
+# ---------------------------------------------------------------------------
+
+
+def test_reload_table_deterministic_across_solver_instances(tmp_path):
+    rules = _custom_rules(tmp_path, TINY_OVERRIDES)
+    s1 = Solver(rules, GameMode.BASE)
+    s1._ensure_reload_table()
+    s2 = Solver(rules, GameMode.BASE)
+    s2._ensure_reload_table()
+    assert s1._reload_table == s2._reload_table
+    assert s1._reload_table  # non-empty
+
+
+def test_reload_table_deterministic_across_mode(tmp_path):
+    """BASE and DOUBLE_OR_NOTHING draw from different item lists and are
+    cached under different keys (`_cache_path` includes `mode.name`) — each
+    is independently deterministic, and the two need not agree.
+    """
+    rules = _custom_rules(tmp_path, TINY_OVERRIDES)
+    base1 = Solver(rules, GameMode.BASE)
+    base1._ensure_reload_table()
+    base2 = Solver(rules, GameMode.BASE)
+    base2._ensure_reload_table()
+    assert base1._reload_table == base2._reload_table
+
+    don1 = Solver(rules, GameMode.DOUBLE_OR_NOTHING)
+    don1._ensure_reload_table()
+    don2 = Solver(rules, GameMode.DOUBLE_OR_NOTHING)
+    don2._ensure_reload_table()
+    assert don1._reload_table == don2._reload_table
+
+
+# ---------------------------------------------------------------------------
+# Disk cache (SPEC.md §7.4)
+# ---------------------------------------------------------------------------
+
+
+def test_disk_cache_round_trips(tmp_path, monkeypatch):
+    cache_home = tmp_path / "xdg-cache"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache_home))
+    rules_dir = tmp_path / "rules"
+    rules_dir.mkdir()
+    overrides = dict(TINY_OVERRIDES)
+    overrides["solver.reload_table_cache"] = True
+    rules = _custom_rules(rules_dir, overrides)
+
+    s1 = Solver(rules, GameMode.BASE)
+    s1._ensure_reload_table()
+
+    cache_files = list((cache_home / "buckshotcalc").glob("*.json"))
+    assert len(cache_files) == 1
+
+    # Overwrite the cached table with a distinctive sentinel value so a
+    # second Solver can only produce it by READING the cache, never by
+    # recomputing (the real fixed point cannot land on an exact constant
+    # for every entry).
+    import json
+
+    payload = json.loads(cache_files[0].read_text())
+    for k in payload["table"]:
+        payload["table"][k] = 0.123456
+    cache_files[0].write_text(json.dumps(payload))
+
+    s2 = Solver(rules, GameMode.BASE)
+    s2._ensure_reload_table()
+    assert all(v == pytest.approx(0.123456) for v in s2._reload_table.values())
+
+
+def test_disk_cache_fingerprint_mismatch_ignored(tmp_path, monkeypatch):
+    cache_home = tmp_path / "xdg-cache"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache_home))
+    rules_dir = tmp_path / "rules"
+    rules_dir.mkdir()
+    overrides = dict(TINY_OVERRIDES)
+    overrides["solver.reload_table_cache"] = True
+    rules = _custom_rules(rules_dir, overrides)
+
+    s1 = Solver(rules, GameMode.BASE)
+    s1._ensure_reload_table()
+    fresh_table = dict(s1._reload_table)
+
+    cache_files = list((cache_home / "buckshotcalc").glob("*.json"))
+    assert len(cache_files) == 1
+    import json
+
+    payload = json.loads(cache_files[0].read_text())
+    payload["fingerprint"] = "not-the-real-fingerprint"
+    for k in payload["table"]:
+        payload["table"][k] = 0.123456
+    cache_files[0].write_text(json.dumps(payload))
+
+    s2 = Solver(rules, GameMode.BASE)
+    s2._ensure_reload_table()
+    # A fingerprint mismatch must be ignored (recomputed), not trusted —
+    # the sentinel value must NOT appear, and the recomputed table must
+    # match a fresh from-scratch computation exactly (determinism).
+    assert s2._reload_table == fresh_table
+
+
+def test_disk_cache_corrupt_file_degrades_to_recompute(tmp_path, monkeypatch):
+    cache_home = tmp_path / "xdg-cache"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache_home))
+    rules_dir = tmp_path / "rules"
+    rules_dir.mkdir()
+    overrides = dict(TINY_OVERRIDES)
+    overrides["solver.reload_table_cache"] = True
+    rules = _custom_rules(rules_dir, overrides)
+
+    cache_dir = cache_home / "buckshotcalc"
+    cache_dir.mkdir(parents=True)
+    from buckshotcalc.engine.solver import _cache_path
+
+    bad_path = _cache_path(rules, GameMode.BASE)
+    bad_path.write_text("{ this is not valid json ")
+
+    solver = Solver(rules, GameMode.BASE)
+    # Must not raise.
+    solver._ensure_reload_table()
+    assert solver._reload_table
+
+
+def test_disk_cache_disabled_writes_nothing(tmp_path, monkeypatch):
+    cache_home = tmp_path / "xdg-cache"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache_home))
+    rules_dir = tmp_path / "rules"
+    rules_dir.mkdir()
+    rules = _custom_rules(rules_dir, TINY_OVERRIDES)  # reload_table_cache: False
+    solver = Solver(rules, GameMode.BASE)
+    solver._ensure_reload_table()
+    assert not (cache_home / "buckshotcalc").exists()
+
+
+# ---------------------------------------------------------------------------
+# Slow: the real fixed point (SPEC.md §7.4) over a small-but-nontrivial table.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.slow
+def test_reload_fixed_point_converges_and_is_monotone(tmp_path):
+    rules = _custom_rules(tmp_path, SMALL_OVERRIDES)
+    solver = Solver(rules, GameMode.BASE)
+    solver._ensure_reload_table()
+    table = solver._reload_table
+    assert table
+
+    for v in table.values():
+        assert 0.0 <= v <= 1.0
+
+    # Monotone in the obvious direction: more player HP at fixed dealer HP
+    # and max_hp -> higher value; more dealer HP at fixed player HP -> lower
+    # value.
+    for max_hp in rules.health.possible_max_hp:
+        for hp_d in range(1, max_hp + 1):
+            series = [table[(hp_p, hp_d, max_hp)] for hp_p in range(1, max_hp + 1)]
+            assert series == sorted(series)
+        for hp_p in range(1, max_hp + 1):
+            series = [table[(hp_p, hp_d, max_hp)] for hp_d in range(1, max_hp + 1)]
+            assert series == sorted(series, reverse=True)
+
+
+@pytest.mark.slow
+def test_reload_fixed_point_deterministic_full_scale(tmp_path):
+    """Same as the fast determinism test, but at a size closer to production
+    (still far short of the shipped defaults — see the milestone report for
+    why the shipped defaults are impractical to run in a test)."""
+    rules = _custom_rules(tmp_path, SMALL_OVERRIDES)
+    s1 = Solver(rules, GameMode.BASE)
+    s1._ensure_reload_table()
+    s2 = Solver(rules, GameMode.BASE)
+    s2._ensure_reload_table()
+    assert s1._reload_table == s2._reload_table
+
+
+# ---------------------------------------------------------------------------
+# Config keys with no implementation behind them must fail loudly
+# (CLAUDE.md non-negotiable #2). A key that is read and discarded is worse
+# than one that is unsupported: the run looks exact and is not.
+# ---------------------------------------------------------------------------
+
+
+def test_cuffs_surviving_reload_is_refused_not_ignored(tmp_path):
+    """`round.cuffs_clear_on_reload = false` has no 3-D representation (SPEC.md §15.12).
+
+    The reload table is keyed on health alone, so a cuff surviving into the
+    fresh load is state it cannot carry. The only honest options are a fourth
+    dimension or a refusal; silently building the table as if cuffs cleared
+    would misprice every reload while reporting a normal-looking float.
+    """
+    overrides = dict(SMALL_OVERRIDES)
+    overrides["round.cuffs_clear_on_reload"] = False
+    rules = _custom_rules(tmp_path, overrides)
+    solver = Solver(rules, GameMode.BASE)
+    with pytest.raises(NotImplementedError, match="cuffs_clear_on_reload"):
+        solver.reload_value(1, 1, 2)
+
+
+@pytest.mark.parametrize(
+    "key", ["shells.even_total_splits_equally", "shells.odd_total_differs_by_one"]
+)
+def test_unsupported_shell_split_rule_is_refused(tmp_path, key):
+    """SPEC.md §3.1 step 3 defines no alternative split rule for either flag."""
+    overrides = dict(SMALL_OVERRIDES)
+    overrides[key] = False
+    rules = _custom_rules(tmp_path, overrides)
+    solver = Solver(rules, GameMode.BASE)
+    with pytest.raises(NotImplementedError):
+        solver.reload_value(1, 1, 2)
+
+
+# ---------------------------------------------------------------------------
+# Structural monotonicity. These are the strongest cheap defect detectors the
+# suite has: each is a property the true value function must satisfy for
+# reasons that have nothing to do with how the search is written, so a seat
+# mix-up, a sign error, or a Dealer node evaluated as a min node breaks one of
+# them immediately. Run against the closed-form reload stub, which is itself
+# monotone in the same directions, so the property is exact.
+# ---------------------------------------------------------------------------
+
+
+def _monotonicity_sweep_states(seed: int, mode: GameMode, count: int) -> list[GameState]:
+    rng = random.Random(seed)
+    pool = list(RULES.items.base_items)
+    if mode is GameMode.DOUBLE_OR_NOTHING:
+        pool += list(RULES.items.double_or_nothing_items)
+    states = []
+    for _ in range(count):
+        total = rng.randint(2, 4)
+        live = rng.randint(1, total - 1)
+
+        def rack() -> ItemCounts:
+            counts = ItemCounts.empty()
+            for _ in range(rng.randint(0, 2)):
+                counts = counts.with_delta(rng.choice(pool), 1)
+            return counts
+
+        states.append(
+            _state(
+                live=live,
+                blank=total - live,
+                hp=(rng.randint(1, 3), rng.randint(1, 3)),
+                turn=rng.choice([Player.PLAYER, Player.DEALER]),
+                max_hp=3,
+                items=(rack(), rack()),
+                cuffed=(rng.random() < 0.25, rng.random() < 0.25),
+            )
+        )
+    return states
+
+
+@pytest.mark.parametrize("mode", [GameMode.BASE, GameMode.DOUBLE_OR_NOTHING])
+def test_value_is_monotone_in_health(mode):
+    """More player HP never hurts us; more Dealer HP never helps us.
+
+    True of the game regardless of policy: HP is only ever spent, and neither
+    side's legal actions depend on the *amount* of health either holds.
+    """
+    solver = _stub_solver(mode=mode)
+    for state in _monotonicity_sweep_states(11, mode, 120):
+        base = solver.value(state)
+        if state.hp[Player.PLAYER] < state.max_hp:
+            better = solver.value(
+                state.with_hp(Player.PLAYER, state.hp[Player.PLAYER] + 1)
+            )
+            assert better >= base - 1e-9, f"more player HP lowered the value: {base} -> {better}"
+        if state.hp[Player.DEALER] < state.max_hp:
+            worse = solver.value(
+                state.with_hp(Player.DEALER, state.hp[Player.DEALER] + 1)
+            )
+            assert worse <= base + 1e-9, f"more Dealer HP raised the value: {base} -> {worse}"
+
+
+def test_extra_player_item_never_lowers_the_value_in_base_mode():
+    """In the base game an item in our rack is a strictly added option.
+
+    `legal_actions` can only grow, and nothing forces us to spend it — an
+    unwanted Cigarette at max HP is declinable. Restricted to `GameMode.BASE`
+    on purpose: in Double or Nothing the Dealer's Adrenaline can steal what
+    we hold, so an extra item genuinely can hurt us and the property is false.
+    """
+    solver = _stub_solver(mode=GameMode.BASE)
+    for state in _monotonicity_sweep_states(12, GameMode.BASE, 60):
+        base = solver.value(state)
+        for item in RULES.items.base_items:
+            richer = state.with_items(
+                Player.PLAYER, state.items_of(Player.PLAYER).with_delta(item, 1)
+            )
+            assert solver.value(richer) >= base - 1e-9, (
+                f"an extra {item.name} lowered the player's value: "
+                f"{base} -> {solver.value(richer)}"
+            )
+
+
+def test_dealer_node_is_a_weighted_average_not_a_minimum():
+    """SPEC.md §7.2: Dealer nodes are policy-evaluation nodes, not min nodes.
+
+    The Dealer's action is *determined* by its policy, so its node takes the
+    probability-weighted average over `dealer_step`'s branches. Evaluating it
+    as a minimum instead is the specific error §7.2 warns about, and it is
+    invisible to every value-level assertion in this file — a min node still
+    returns a float in `[0, 1]`, still respects the health monotonicity above,
+    and still gets the hand-computed single-branch positions right, because
+    those have nothing to minimize over. It is only detectable at a Dealer
+    node whose branches genuinely disagree, which is what this asserts:
+    the node equals the weighted mean, and is strictly above the minimum.
+    """
+    solver = _stub_solver(mode=GameMode.DOUBLE_OR_NOTHING)
+    discriminating = 0
+    for state in _monotonicity_sweep_states(13, GameMode.DOUBLE_OR_NOTHING, 120):
+        if state.turn is not Player.DEALER or state.winner() is not None:
+            continue
+        branches = dealer_step(state, RULES)
+        child_values = [solver.value(successor) for _w, _a, successor in branches]
+        weighted = sum(w * v for (w, _a, _s), v in zip(branches, child_values, strict=True))
+        assert sum(w for w, _a, _s in branches) == pytest.approx(1.0)
+        assert solver.value(state) == pytest.approx(weighted)
+        if max(child_values) - min(child_values) > 1e-6:
+            discriminating += 1
+            assert solver.value(state) > min(child_values) + 1e-9, (
+                "Dealer node collapsed to its worst branch — evaluated as a min "
+                "node rather than under the Dealer's policy (SPEC.md §7.2)"
+            )
+    assert discriminating >= 10, (
+        f"only {discriminating} Dealer nodes had disagreeing branches; this test "
+        "cannot distinguish a min node from a policy node without them"
+    )

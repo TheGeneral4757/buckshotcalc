@@ -31,6 +31,18 @@ class Player(IntEnum):
         return Player.DEALER if self is Player.PLAYER else Player.PLAYER
 
 
+class GameMode(IntEnum):
+    """Which item set governs a reload draw (SPEC.md §3.2, §7.4).
+
+    Not itself a `GameState` field — the mode is fixed for the lifetime of a
+    `Solver` instance (one `(rules, mode)` pair per solver), not a per-state
+    property, so it never needs to be part of the memo key.
+    """
+
+    BASE = 0
+    DOUBLE_OR_NOTHING = 1
+
+
 class Item(IntEnum):
     """All ten items, in `rules.toml` declaration order (SPEC.md §3.2)."""
 

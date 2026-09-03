@@ -187,6 +187,11 @@ base_damage = 1                        # VERIFIED
 [round]
 campaign_rounds_to_win = 3             # VERIFIED - 3 consecutive
 double_or_nothing_zero_hp_ends_run = true        # VERIFIED
+player_moves_first_after_reload = true  # ASSUMED - SPEC.md 15.11. Reload re-enters
+                                       # the main phase, and 3.1 step 4 says the
+                                       # player always moves first there.
+cuffs_clear_on_reload = true           # ASSUMED - SPEC.md 15.12. Keeps V_reload
+                                       # keyed on health alone (7.4).
 
 # ---------------------------------------------------------------------------
 # Solver tuning - ours, not the game's
@@ -198,3 +203,9 @@ max_items_per_turn = 6                 # ASSUMED - guards the adrenaline chain.
 reload_fixedpoint_tolerance = 1e-6
 reload_table_cache = true
 redraw_budget_ms = 16
+
+# Reload fixed point (7.4). Shell configurations are enumerated exactly; item
+# draws are sampled, so these two govern cost against accuracy. Both are ours,
+# not the game's - changing them changes the answer's precision, never its rules.
+reload_item_draw_samples = 64          # deterministic; seeded from the rules fingerprint
+reload_max_iterations = 64             # hard stop if the fixed point misbehaves (7.4)

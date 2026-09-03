@@ -209,6 +209,8 @@ class TurnsConfig:
 class RoundConfig:
     campaign_rounds_to_win: int
     double_or_nothing_zero_hp_ends_run: bool
+    player_moves_first_after_reload: bool
+    cuffs_clear_on_reload: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,6 +219,8 @@ class SolverConfig:
     reload_fixedpoint_tolerance: float
     reload_table_cache: bool
     redraw_budget_ms: int
+    reload_item_draw_samples: int
+    reload_max_iterations: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -664,13 +668,22 @@ def _load_turns(table: dict) -> TurnsConfig:
 
 def _load_round(table: dict) -> RoundConfig:
     path = "round"
-    expected = {"campaign_rounds_to_win", "double_or_nothing_zero_hp_ends_run"}
+    expected = {
+        "campaign_rounds_to_win",
+        "double_or_nothing_zero_hp_ends_run",
+        "player_moves_first_after_reload",
+        "cuffs_clear_on_reload",
+    }
     _require_keys(table, expected, path)
     return RoundConfig(
         campaign_rounds_to_win=_get(table, "campaign_rounds_to_win", int, path),
         double_or_nothing_zero_hp_ends_run=_get(
             table, "double_or_nothing_zero_hp_ends_run", bool, path
         ),
+        player_moves_first_after_reload=_get(
+            table, "player_moves_first_after_reload", bool, path
+        ),
+        cuffs_clear_on_reload=_get(table, "cuffs_clear_on_reload", bool, path),
     )
 
 
@@ -681,16 +694,30 @@ def _load_solver(table: dict) -> SolverConfig:
         "reload_fixedpoint_tolerance",
         "reload_table_cache",
         "redraw_budget_ms",
+        "reload_item_draw_samples",
+        "reload_max_iterations",
     }
     _require_keys(table, expected, path)
     max_items_per_turn = _get(table, "max_items_per_turn", int, path)
     if max_items_per_turn < 1:
         raise RulesError(f"{path}.max_items_per_turn: must be >= 1, got {max_items_per_turn}")
+    reload_item_draw_samples = _get(table, "reload_item_draw_samples", int, path)
+    if reload_item_draw_samples < 1:
+        raise RulesError(
+            f"{path}.reload_item_draw_samples: must be >= 1, got {reload_item_draw_samples}"
+        )
+    reload_max_iterations = _get(table, "reload_max_iterations", int, path)
+    if reload_max_iterations < 1:
+        raise RulesError(
+            f"{path}.reload_max_iterations: must be >= 1, got {reload_max_iterations}"
+        )
     return SolverConfig(
         max_items_per_turn=max_items_per_turn,
         reload_fixedpoint_tolerance=_get(table, "reload_fixedpoint_tolerance", float, path),
         reload_table_cache=_get(table, "reload_table_cache", bool, path),
         redraw_budget_ms=_get(table, "redraw_budget_ms", int, path),
+        reload_item_draw_samples=reload_item_draw_samples,
+        reload_max_iterations=reload_max_iterations,
     )
 
 
