@@ -476,6 +476,69 @@ Two modes:
 - **EXPLOIT** — best-responds to a specified opponent policy. v3 estimates that
   policy from logged play (see §13).
 
+### 7.7 Deferred performance work — the reload precompute
+
+`V_reload`'s fixed point (§7.4) is the only part of v1 that is not comfortably
+fast, and the constraint is **memory, not CPU**. Measured against the shipped
+defaults (`reload_item_draw_samples = 64`, `shells.max_total = 8`):
+
+| Measurement | Value |
+|---|---|
+| One table key, 64 samples, one sweep | 39 s |
+| Search memo for that single key | ~869,000 entries |
+| Full sweep, all 29 keys | ~19 min |
+| Peak memo, 4 keys sharing one memo | 2.09 M entries |
+| Extrapolated peak, 29 keys sharing one memo | ~15 M entries |
+
+That last row is why full-scale runs die rather than merely take a long time.
+Note also the accuracy floor: at 64 samples the table's own standard error is
+**±0.0067**, which consumes two thirds of §12.1's ±0.01 acceptance budget
+before the search contributes anything. Reaching ±0.005 needs ~113 samples,
+i.e. ~34 min/sweep — so the cost and the accuracy dials are coupled and
+neither can be set without the other.
+
+Three accelerations are deferred, **not alternatives** — they are independent
+layers and compose, and the ordering below is by reward per unit of effort:
+
+1. **Parallelize the sweep across table keys.** The keys within a sweep are
+   independent by construction: Jacobi iteration already reads a frozen
+   snapshot of the previous `V`, so no key's result feeds another's. Farming
+   them to `multiprocessing` workers gives close to a core-count speedup *and*
+   bounds memory for free, since each worker holds only its own key's memo
+   (~869 K entries) instead of the union. Stdlib, and no change to the
+   recursion.
+2. **Pack the memo key into an integer.** The key is currently a whole frozen
+   `GameState` — costly to hash and costly to retain. The state is small
+   enough to bit-pack (two bits per chamber slot, both HPs, ten item counts,
+   the flags), turning the memo into `dict[int, float]`. Expect a large
+   constant-factor cut in both memory and hashing. Pure Python; it changes
+   only how the memo is keyed, never what a state *is*, so §5.3's
+   canonicalization remains the thing that defines state identity.
+3. **Run the precompute under PyPy.** This profile — recursive, dict-heavy,
+   pointer-chasing — is close to PyPy's best case, typically 5–15× for no code
+   change. It applies only to the offline precompute, whose output is a cached
+   table (§7.4); the interactive TUI path stays on CPython, so Textual is
+   unaffected. Requires PyPy ≥ 3.11 for `tomllib`, per §11.
+
+Together these should take the precompute to a few minutes per sweep with
+bounded memory, which is very likely enough: this is a one-time cost whose
+result lands in the fingerprint-keyed disk cache.
+
+**A native (Rust/PyO3) engine core is deliberately *not* on this list.** It
+would be the largest single win — a bit-packed `HashMap<u64, f32>` would erase
+the memory problem outright — but it contradicts the pure-stdlib engine that
+makes this codebase testable headless, and it puts a build toolchain in the
+wheel. If it is ever revisited, it must be scoped as a **replaceable
+accelerator behind the existing API**, with the Python engine retained as the
+reference implementation and the test suite asserting both backends return
+identical values. A native core that is merely trusted, rather than checked
+against an oracle, reintroduces exactly the failure mode §12 exists to
+prevent.
+
+None of this is a rules change. Every item here is solver tuning (§10's
+`[solver]` table is explicitly "ours, not the game's"), so none of it touches
+`rules.toml`'s game constants or the open questions in §15.
+
 ---
 
 ## 8. TUI specification
