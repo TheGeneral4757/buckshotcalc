@@ -101,5 +101,13 @@ raising" is not a test. Mark Monte Carlo and reload-fixed-point tests `slow`.
 
 ## Open questions
 
-SPEC.md §15 lists seven. Each is a `rules.toml` edit, never a code change. If
-implementation surfaces an eighth, add it there rather than deciding it in code.
+SPEC.md §15 lists thirteen. Each is a question about the *game*, and each is a
+`rules.toml` edit rather than a code change. If implementation surfaces a
+fourteenth, add it there rather than deciding it in code.
+
+Engineering decisions are different: they are ours, they have measurable
+tradeoffs, and they go in [`docs/decisions-pending.md`](docs/decisions-pending.md)
+with the numbers behind them. If you hit a choice that is genuinely the
+operator's — a cost/accuracy dial, a change to committed behaviour that is
+defensible either way — record it there with what you measured, and do not
+settle it silently in a commit.
