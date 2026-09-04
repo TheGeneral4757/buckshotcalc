@@ -105,20 +105,6 @@ unavailable out of the box against the shipped `rules.toml` until either this
 is decided or decision 1 is settled and a table is committed/cached ahead of
 time.
 
-## 5. Auto-building the reload table in the background
-
-**Status: open.**
-
-M7 will not start a reload-table build on its own: at shipped scale that is
-~19 min/sweep of CPU burned for the length of a session with no operator
-consent, and the operator may simply not need reload values in the position
-they are actually in. The TUI instead shows a persistent yellow
-`RELOAD TABLE NOT BUILT` condition and declines to recommend.
-
-The alternative — build on launch, or on first approach to an empty chamber —
-would make the tool useful in late-load positions without a manual step, at
-the cost of an unannounced multi-minute CPU burn. Depends on decision 1.
-
 ## 6. Our belief cannot represent a mixture, and two Dealer actions need one
 
 **Status: open. Found in M7 review; recorded as SPEC.md §15.16(b).**
@@ -138,6 +124,66 @@ invasive — it changes what "the state" means everywhere above the engine.
 
 Same shape, lower stakes: the Dealer's Burner Phone (§15.16(a)) picks a slot we
 cannot see, so `dealer_knows` gets an operator's guess.
+
+## 7. M8's item-value sheet: what "common positions" means, chosen not measured
+
+**Status: settled for v1's generated sheet; open to revisiting the family later.**
+
+SPEC.md §14 asks for a "generated cheat sheet for common positions" and
+defines "common" nowhere, and CLAUDE.md's M8 brief is explicit that inventing
+a definition silently, or padding the sheet to look comprehensive, is worse
+than a narrow sheet that says what it covers. `buckshotcalc/sim/tables.py`
+picked this family, stated on the sheet's own header, not just in code:
+
+- A **fresh, unresolved load** (no chamber slot resolved yet) — the moment an
+  operator most plausibly wants a static reference, before any observation
+  has narrowed the position past what the sheet already encodes.
+- **Both players at full HP** (`hp = hp = max_hp`), for every `max_hp` in
+  `rules.health.possible_max_hp` (2, 3, 4 at shipped defaults) — the start of
+  a round/reload, not a fixed HP the player will not have.
+- The **3 smallest legal shell totals** (`_POSITION_TOTAL_COUNT`, currently
+  2/3/4 at shipped `shells.min_total=2`) and every legal split of each —
+  early-round shell counts are what "common" plausibly means; the full legal
+  range runs to `shells.max_total=8`, more than triples the position count,
+  and was not included.
+- The player holds **exactly one item at a time** (from
+  `rules.items.base_items` only — `GameMode.BASE`, not Double or Nothing or
+  multiplayer), compared against a no-item baseline at the same position; the
+  Dealer holds nothing.
+
+What this deliberately excludes, so nobody mistakes the sheet for more than
+it is: mid-round positions with a resolved chamber slot or reduced HP, item
+*combinations* (saw+cuffs synergy, Adrenaline's steal target — there is never
+a second item to steal), and Double or Nothing / multiplayer's item lists.
+None of these were measured against alternatives; this is a scope choice, not
+a result. At shipped `rules.toml` this produces 12 positions x 5 items = 60
+valuation rows plus 12 baselines, generated in well under a second (the
+reload boundary always uses the injected health-ratio stand-in table, never
+the real, uncompleted `V_reload` precompute — see items 1-3 above and
+SPEC.md §7.7). If the covered range turns out to be the wrong one in
+practice, widening `_POSITION_TOTAL_COUNT` or adding a resolved-slot /
+partial-HP family are the two obvious next moves, each a straightforward
+extension of `enumerate_positions`.
+
+## 8. `sim/` now depends on `tui/`, and the layering says it should not
+
+**Status: open, small. Introduced in M8.**
+
+`sim/tables.py` imports `action_label` and `item_valuations` from
+`buckshotcalc/tui/analysis.py`. This is legal today — `analysis.py` is
+stdlib-only by design — and it avoids duplicating two small derivations. But
+it points the wrong way: `sim/` is an offline harness and `tui/` is the UI,
+and CLAUDE.md names `tui/` as the one directory where third-party deps are
+allowed to live. A future `import rich` in `analysis.py` would make `sim`
+un-importable headless.
+
+`tests/test_layering.py` now pins `tui/session.py` and `tui/analysis.py` as
+stdlib-only, so the hazard is guarded rather than latent, and the guard is
+mutation-tested. The open question is whether to leave it guarded or remove
+the edge — by moving the shared derivations somewhere both layers can sit
+above, which means adding a module to the layout CLAUDE.md fixes, or by
+letting `tables.py` derive the two values itself. Neither is urgent; the
+guard is what made it safe.
 
 ---
 
