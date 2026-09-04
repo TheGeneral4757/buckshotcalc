@@ -55,6 +55,11 @@ class DashboardViewModel:
     status: str = ""  # a transient error/notice (e.g. undo confirmation, a raised SessionError)
     round_number: int = 1
     seat: Player = Player.PLAYER  # the operator's seat; fixed in v1
+    item_cursor: int = -1  # ←/→ selection over the mover's held items; -1 = none
+    prompt_options: tuple[str, ...] = ()  # the outstanding prompt's keys, in order
+    prompt_cursor: int = -1  # which of `prompt_options` ←/→ has selected
+    show_help: bool = False  # `[?]` overlay
+    item_letters: tuple[tuple[str, str], ...] = ()  # (letter, item name), for the overlay
 
 
 # ---------------------------------------------------------------------------
@@ -167,20 +172,38 @@ def _seat_panel(
     cuffed: bool,
     is_movers_turn: bool,
     numbered: bool,
+    cursor: int = -1,
 ) -> Panel:
     body = Table.grid(padding=(0, 1))
     body.add_column()
     body.add_row(Text(f"HP {_hp_bar(hp, max_hp)} {hp}/{max_hp}"))
     if items:
-        if numbered:
-            key_map = analysis.build_item_key_map()
-            cells = [
-                f"[{i + 1}/{key_map[item]}] {_item_short_name(item)} x{n}"
-                for i, (item, n) in enumerate(items)
-            ]
-        else:
-            cells = [f"{_item_short_name(item)} x{n}" for item, n in items]
-        body.add_row(Text("  ".join(cells)))
+        key_map = analysis.build_item_key_map() if numbered else {}
+        cells = []
+        for i, (item, n) in enumerate(items):
+            # A count of one is the common case and adds nothing; only a
+            # stack is worth the two characters.
+            count = f" x{n}" if n > 1 else ""
+            prefix = f"[{i + 1}/{key_map[item]}] " if numbered else ""
+            cells.append(f"{prefix}{_item_short_name(item)}{count}")
+        # Two per row (the operator's chosen mock): eight items stay four
+        # bounded rows instead of one line that wraps mid-name.
+        wells = Table.grid(padding=(0, 2))
+        wells.add_column()
+        wells.add_column()
+        for i in range(0, len(cells), 2):
+            row = []
+            for j in (i, i + 1):
+                if j >= len(cells):
+                    row.append(Text(""))
+                elif j == cursor:
+                    # The selection has to be *visible* or it is not
+                    # navigation: reverse video plus ‹› so it survives mono.
+                    row.append(Text(f"‹{cells[j]}›", style="reverse bold"))
+                else:
+                    row.append(Text(f" {cells[j]}"))
+            wells.add_row(*row)
+        body.add_row(wells)
     else:
         body.add_row(Text("(no items)", style="dim"))
     flags = []
@@ -196,7 +219,7 @@ def _seat_panel(
     return Panel(body, title=title, border_style="white", title_align="center")
 
 
-def _left_column(state: GameState) -> RenderableType:
+def _left_column(state: GameState, item_cursor: int = -1) -> RenderableType:
     dealer = _seat_panel(
         "DEALER",
         state.hp[Player.DEALER],
@@ -206,6 +229,7 @@ def _left_column(state: GameState) -> RenderableType:
         state.is_cuffed(Player.DEALER),
         is_movers_turn=(state.turn is Player.DEALER),
         numbered=False,
+        cursor=item_cursor if state.turn is Player.DEALER else -1,
     )
     table = _table_panel(state)
     you = _seat_panel(
@@ -217,6 +241,7 @@ def _left_column(state: GameState) -> RenderableType:
         state.is_cuffed(Player.PLAYER),
         is_movers_turn=(state.turn is Player.PLAYER),
         numbered=True,
+        cursor=item_cursor if state.turn is Player.PLAYER else -1,
     )
     return Group(dealer, table, you)
 
@@ -345,9 +370,94 @@ def _right_rail(vm: DashboardViewModel) -> RenderableType:
 def _prompt_line(vm: DashboardViewModel) -> Text:
     if vm.status:
         return Text(f"▸ {vm.status}", style=theme.WARNING)
-    if vm.prompt:
-        return Text(f"▸ {vm.prompt}", style="bold")
-    return Text("▸ ready", style="dim")
+    if not vm.prompt:
+        return Text("▸ ready", style="dim")
+    line = Text(f"▸ {vm.prompt}", style="bold")
+    # Show ←/→ position within the prompt's own options, so the secondary
+    # navigation path is visible rather than invisible state.
+    if vm.prompt_options and vm.prompt_cursor >= 0:
+        line.append("   ")
+        for i, opt in enumerate(vm.prompt_options):
+            if i:
+                line.append(" ")
+            if i == vm.prompt_cursor:
+                line.append(f"‹{opt}›", style="reverse bold")
+            else:
+                line.append(f" {opt} ", style="dim")
+        line.append("  ↵ to confirm", style="dim")
+    return line
+
+
+def _help_overlay(vm: DashboardViewModel, rules: Rules) -> Panel:
+    """The `[?]` overlay: the whole key map, including the item letters.
+
+    SPEC.md §9's table plus the M7 extensions (target-first shot entry, the
+    `y`/`n` medicine keys of SPEC.md §15.15, ESC, and arrow navigation). The
+    item letters are listed here because the footer shows only the numbers.
+    """
+    groups: list[tuple[str, tuple[tuple[str, str], ...]]] = [
+        (
+            "RECORD WHAT HAPPENED",
+            (
+                ("s / d", "target: the shot was at self / at the dealer"),
+                ("l / b", "result: the shell was live / blank"),
+                (f"1-{rules.items.max_slots}", "use the item in that slot"),
+                ("g", "magnifying glass, then l / b"),
+                ("p", "burner phone: slot, then l / b"),
+                ("y / n", "expired medicine: healed / harmed (SPEC.md §15.15)"),
+            ),
+        ),
+        (
+            "FIX AND NAVIGATE",
+            (
+                ("u", "undo — unbounded, and it says what it undid"),
+                ("e", "edit any field directly (desync recovery)"),
+                ("n", "new load — same round, health carries"),
+                ("r", "new round — health resets"),
+                ("esc", "cancel a half-entered event"),
+                ("← →", "move the selection; ↵ confirms it"),
+            ),
+        ),
+        (
+            "VIEW",
+            (
+                ("a", "toggle the analysis board"),
+                ("?", "this overlay"),
+                ("q", "quit"),
+            ),
+        ),
+    ]
+    grid = Table.grid(padding=(0, 2))
+    grid.add_column(style="bold", justify="right")
+    grid.add_column()
+    for title, rows in groups:
+        grid.add_row("", Text(title, style="bold"))
+        for k, meaning in rows:
+            grid.add_row(k, Text(meaning, style="dim"))
+        grid.add_row("", "")
+    if vm.item_letters:
+        grid.add_row("", Text("ITEM LETTERS", style="bold"))
+        grid.add_row(
+            "",
+            Text(
+                "  ".join(f"{letter}={name}" for letter, name in vm.item_letters),
+                style="dim",
+            ),
+        )
+        grid.add_row(
+            "",
+            Text(
+                "numbers follow what is on screen; letters never move.",
+                style="dim",
+            ),
+        )
+    return Panel(
+        grid,
+        title="KEYS",
+        subtitle="any key closes this",
+        border_style="white",
+        title_align="center",
+    )
 
 
 def _keybind_line(rules: Rules) -> Text:
@@ -383,8 +493,10 @@ def render_dashboard(vm: DashboardViewModel, rules: Rules) -> Group:
         f"MAX HP {vm.state.max_hp}",
         style="bold",
     )
+    if vm.show_help:
+        return Group(header, _help_overlay(vm, rules), _footer(vm, rules))
     columns = Table.grid(padding=(0, 1), expand=True)
     columns.add_column(ratio=3)
     columns.add_column(ratio=2)
-    columns.add_row(_left_column(vm.state), _right_rail(vm))
+    columns.add_row(_left_column(vm.state, vm.item_cursor), _right_rail(vm))
     return Group(header, columns, _footer(vm, rules))

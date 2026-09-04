@@ -96,6 +96,14 @@ class _Pending:
     shell: Shell | None = None
     phone_index: int | None = None
     via_steal: Item | None = None
+    options: tuple[str, ...] = ()
+    """Keys this prompt accepts, in display order.
+
+    Keys stay the primary interaction (operator decision); `options` exists so
+    ←/→ can walk the same choices and `enter` submit one, without arrows
+    becoming a second, divergent code path — an arrow just picks a key and
+    hands it to the very same dispatch a keypress would.
+    """
 
 
 class BuckshotApp(App[None]):
@@ -124,6 +132,7 @@ class BuckshotApp(App[None]):
         self._round_number = 1
         self._pending: _Pending | None = None
         self._status: str = ""
+        self._cursor = 0  # ←/→ selection index: over held items, or a prompt's options
 
     # -- composition ------------------------------------------------------
 
@@ -147,14 +156,9 @@ class BuckshotApp(App[None]):
         return ""
 
     def _refresh(self) -> None:
-        if self._show_help:
-            legend = "  ".join(
-                f"{i + 1}/{self._item_letters[item]}={item.config_name}"
-                for i, item in enumerate(sorted(Item, key=lambda it: it.value))
-            )
-            status = f"item keys: {legend}"
-        else:
-            status = self._status
+        choices = self._choices()
+        cursor = self._cursor % len(choices) if choices else -1
+        pending_opts = self._pending.options if self._pending is not None else ()
         vm = panels.DashboardViewModel(
             state=self.session.state,
             result=self._result,
@@ -163,9 +167,17 @@ class BuckshotApp(App[None]):
             show_analysis=self._show_analysis,
             log=self.session.recent_log(5),
             prompt=self._prompt_text(),
-            status=status,
+            status=self._status,
             round_number=self._round_number,
             seat=Player.PLAYER,
+            item_cursor=-1 if self._pending is not None else cursor,
+            prompt_options=pending_opts,
+            prompt_cursor=cursor if pending_opts else -1,
+            show_help=self._show_help,
+            item_letters=tuple(
+                (self._item_letters[item], item.config_name)
+                for item in sorted(Item, key=lambda it: it.value)
+            ),
         )
         renderable = panels.render_dashboard(vm, self.rules)
         self.query_one("#board", Static).update(renderable)
@@ -209,11 +221,50 @@ class BuckshotApp(App[None]):
             self._show_help = True
             self._refresh()
             return
+        if key in ("left", "right", "up", "down", "enter"):
+            self._dispatch_arrow(key)
+            self._refresh()
+            return
+        self._cursor = 0
         try:
             self._dispatch(key)
         except SessionError as exc:
             self._status = str(exc)
         self._refresh()
+
+    def _slot_keys(self) -> tuple[str, ...]:
+        """The chamber slot indices, as the digit keys that name them."""
+        return tuple(str(i) for i in range(len(self.session.state.chamber.slots)))
+
+    def _choices(self) -> tuple[str, ...]:
+        """What ←/→ currently walks: a prompt's options, else our held items."""
+        if self._pending is not None:
+            return self._pending.options
+        held = self._held_items(self.session.state.turn)
+        return tuple(str(i + 1) for i in range(len(held)))
+
+    def _dispatch_arrow(self, key: str) -> None:
+        """Arrow navigation — the operator's secondary path (keys stay primary).
+
+        ←/→ (and ↑/↓) move a selection over whatever is currently choosable:
+        the outstanding prompt's options, or the mover's held items. `enter`
+        submits the selected key through the ordinary `_dispatch` path, so
+        arrows can never reach a branch a keypress could not.
+        """
+        choices = self._choices()
+        if not choices:
+            self._status = "nothing to select here"
+            return
+        if key == "enter":
+            selected = choices[self._cursor % len(choices)]
+            self._cursor = 0
+            try:
+                self._dispatch(selected)
+            except SessionError as exc:
+                self._status = str(exc)
+            return
+        step = 1 if key in ("right", "down") else -1
+        self._cursor = (self._cursor + step) % len(choices)
 
     def _dispatch(self, key: str) -> None:
         if self._pending is not None:
@@ -277,7 +328,9 @@ class BuckshotApp(App[None]):
         actor = _actor_word(self.session.state.turn)
         target = "himself" if at_self else ("you" if actor.startswith("the") else "the DEALER")
         prompt = f"{actor} shot {target} — live or blank?  [l] [b]"
-        self._pending = _Pending(kind="shot_result", prompt=prompt, at_self=at_self)
+        self._pending = _Pending(
+            kind="shot_result", prompt=prompt, at_self=at_self, options=("l", "b")
+        )
 
     def _begin_item_use(self, item: Item, *, via_steal: Item | None) -> None:
         """Start (or immediately finish) using `item`.
@@ -312,19 +365,30 @@ class BuckshotApp(App[None]):
                     f"{actor} used PHONE — which slot did it check? "
                     "(you cannot see the answer)  [0-9]"
                 )
-                self._pending = _Pending(kind="dealer_phone_index", prompt=prompt)
+                self._pending = _Pending(
+                    kind="dealer_phone_index", prompt=prompt, options=self._slot_keys()
+                )
             return
         if item is Item.MAGNIFYING_GLASS:
             prompt = f"{actor} used GLASS — live or blank?  [l] [b]"
-            self._pending = _Pending(kind="glass_shell", prompt=prompt, via_steal=via_steal)
+            self._pending = _Pending(
+                kind="glass_shell", prompt=prompt, via_steal=via_steal, options=("l", "b")
+            )
             return
         if item is Item.BURNER_PHONE:
             prompt = f"{actor} used PHONE — which slot?  [0-9]"
-            self._pending = _Pending(kind="phone_index", prompt=prompt, via_steal=via_steal)
+            self._pending = _Pending(
+                kind="phone_index",
+                prompt=prompt,
+                via_steal=via_steal,
+                options=self._slot_keys(),
+            )
             return
         if item is Item.BEER:
             prompt = f"{actor} drank BEER — live or blank?  [l] [b]"
-            self._pending = _Pending(kind="beer_shell", prompt=prompt, via_steal=via_steal)
+            self._pending = _Pending(
+                kind="beer_shell", prompt=prompt, via_steal=via_steal, options=("l", "b")
+            )
             return
         if item is Item.INVERTER:
             if self.session.state.chamber.slots[0] is not None:
@@ -336,17 +400,31 @@ class BuckshotApp(App[None]):
             else:
                 prompt = f"{actor} used INVERTER — what was it before?  [l] [b]"
                 self._pending = _Pending(
-                    kind="inverter_shell", prompt=prompt, via_steal=via_steal
+                    kind="inverter_shell",
+                    prompt=prompt,
+                    via_steal=via_steal,
+                    options=("l", "b"),
                 )
             return
         if item is Item.EXPIRED_MEDICINE:
             prompt = f"{actor} took MEDICINE — healed or harmed?  [y] [n]"
-            self._pending = _Pending(kind="medicine_outcome", prompt=prompt, via_steal=via_steal)
+            self._pending = _Pending(
+                kind="medicine_outcome",
+                prompt=prompt,
+                via_steal=via_steal,
+                options=("y", "n"),
+            )
             return
         if item is Item.ADRENALINE:
             opponent = self.session.state.turn.other
             prompt = f"{actor} used ADRENALINE — steal which item from {_actor_word(opponent)}?"
-            self._pending = _Pending(kind="adrenaline_target", prompt=prompt)
+            self._pending = _Pending(
+                kind="adrenaline_target",
+                prompt=prompt,
+                options=tuple(
+                    str(i + 1) for i in range(len(self._held_items(opponent)))
+                ),
+            )
             return
         self._status = f"{item.name}: no input handler"
 
@@ -404,6 +482,7 @@ class BuckshotApp(App[None]):
                 prompt=f"{actor} used PHONE on slot {key} — live or blank?  [l] [b]",
                 phone_index=int(key),
                 via_steal=p.via_steal,
+                options=("l", "b"),
             )
             return
         if p.kind == "phone_shell":

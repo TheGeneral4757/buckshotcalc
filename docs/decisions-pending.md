@@ -139,16 +139,6 @@ invasive — it changes what "the state" means everywhere above the engine.
 Same shape, lower stakes: the Dealer's Burner Phone (§15.16(a)) picks a slot we
 cannot see, so `dealer_knows` gets an operator's guess.
 
-## 7. Two M7 interaction affordances are unbuilt
-
-**Status: open, small.**
-
-Both were in the operator's M7 design decisions and neither is implemented:
-arrow-key navigation as a secondary path (keys are currently the only way to
-interact), and `[?]` as a real help overlay rather than the status-line legend
-it is today. Neither affects correctness; both affect how the tool feels to
-use under time pressure, which is the point of §8.
-
 ---
 
 ## Settled
@@ -162,5 +152,12 @@ use under time pressure, which is the point of §8.
   to be position-dependent, with the sign flipping between a tied count and a
   live majority. Recorded as SPEC §15.14; it is a correction to the advice,
   not to the rules, so it needs no `rules.toml` key.
+- **M7's two interaction affordances** — arrow-key navigation and the `[?]`
+  help overlay were both left unbuilt by the milestone and are now done.
+  Arrows walk whatever is choosable (a prompt's options, else the mover's
+  held items) and `enter` submits the selected key through the ordinary key
+  dispatch, so an arrow can never reach a branch a keypress could not; the
+  selection is rendered, and mono-tested, because a cursor the operator
+  cannot see is not navigation.
 - **Native (Rust) engine core** — considered and declined for v1; the reasoning
   and the conditions under which it could be revisited are in SPEC §7.7.

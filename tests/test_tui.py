@@ -360,3 +360,68 @@ def test_dealer_information_item_never_asks_us_what_the_dealer_saw():
     assert after_slots == before, "the Dealer's private look must not resolve OUR chamber"
     assert knows == frozenset({0}), "the Dealer must be recorded as knowing the slot"
     assert glass_left == 0, "the Dealer's glass must be consumed"
+
+
+def test_arrow_selection_is_visible_in_the_render():
+    """Arrow navigation the operator cannot see is not navigation.
+
+    The selected item well must be marked in the output itself, not only in
+    `app` state, and the marking must survive a colour-stripped render — the
+    operator's mono requirement applies to the cursor like everything else.
+    """
+    solver = _solver()
+    items = (ItemCounts.of(handcuffs=1, handsaw=1, magnifying_glass=1), ItemCounts.empty())
+    state = _state(3, 2, items=items)
+    result = solver.evaluate(state)
+
+    def render(cursor: int) -> str:
+        vm = DashboardViewModel(
+            state=state,
+            result=result,
+            solving=False,
+            reload_table_missing=False,
+            show_analysis=False,
+            item_cursor=cursor,
+        )
+        console = Console(width=120, no_color=True, force_terminal=False, record=True)
+        console.print(render_dashboard(vm, RULES))
+        return console.export_text()
+
+    none_selected = render(-1)
+    first = render(0)
+    second = render(1)
+    assert "‹" in first and "‹" not in none_selected
+    assert first != second, "moving the cursor must change what is drawn"
+
+
+def test_help_overlay_documents_every_key_the_app_dispatches():
+    """`[?]` must be a real reference, not a teaser.
+
+    Every key `_dispatch` acts on has to appear in the overlay, or the
+    overlay is a trap: an operator who reads it and finds nothing about `e`
+    has no way to recover from a desync.
+    """
+    solver = _solver()
+    state = _state(3, 2)
+    letters = tuple(
+        (analysis.build_item_key_map()[item], item.config_name)
+        for item in sorted(Item, key=lambda it: it.value)
+    )
+    vm = DashboardViewModel(
+        state=state,
+        result=solver.evaluate(state),
+        solving=False,
+        reload_table_missing=False,
+        show_analysis=False,
+        show_help=True,
+        item_letters=letters,
+    )
+    console = Console(width=120, no_color=True, force_terminal=False, record=True)
+    console.print(render_dashboard(vm, RULES))
+    text = console.export_text()
+
+    for key in ("s / d", "l / b", "u", "e", "n", "r", "a", "q", "esc", "← →", "y / n"):
+        assert key in text, f"the help overlay never mentions {key!r}"
+    # The footer advertises only the numbers, so the letters must be here.
+    for letter, name in letters:
+        assert f"{letter}={name}" in text, f"item letter {letter!r} is undocumented"
