@@ -867,6 +867,39 @@ change.
    illustrative and the sign as the finding. *Impact: operator-facing. §8's
    analysis board should not tell a player that the Dealer's Beer is good
    news for them without knowing the count; at parity it is the opposite.*
+16. **Two Dealer item uses have outcomes we cannot observe** — `ASSUMED`, M7.
+   A Dealer information action is private: we see it look, never what it saw
+   (that asymmetry is the whole point of `dealer_knows`). For the Magnifying
+   Glass this is harmless — the Dealer glassed the chambered round, so the
+   slot is known to be 0 even though its value is not. Two cases are not
+   harmless: (a) the Dealer's **Burner Phone** checks a *future* slot, and
+   nothing on screen says which, so `dealer_knows` cannot be populated
+   faithfully — M7 asks the operator to name the slot, which is a guess; and
+   (b) the Dealer's **Inverter** on an unresolved shell (§5.2) is a chance
+   node whose branch we do not observe, so our correct posterior is a
+   *mixture* over both branches, which a single `GameState` cannot represent
+   — M7 asks the operator for the pre-flip value, which they cannot know.
+   Both currently over-commit our belief to one branch. *Impact: both run
+   through `dealer_knows`/the chamber and so can move `P(win)` in either
+   direction; (b) is the more serious because it fabricates knowledge rather
+   than merely misplacing it. Neither is a game-rule question — the rules are
+   clear — so neither is a `rules.toml` edit; resolving (b) properly needs a
+   belief-state representation decision, recorded in
+   `docs/decisions-pending.md`.*
+15. **§9's input model does not cover every observation the TUI needs** —
+   `ASSUMED`, M7. §9 lists dedicated keys for a fired shot (`l`/`b` + `s`/`d`)
+   and for Glass/Phone results (`g`, `p`), but three item uses are also
+   chance nodes whose real-world outcome the operator must report, and §9 is
+   silent on how: Beer (resolves slot 0, structurally identical to Glass),
+   Inverter on an unresolved slot (SPEC.md §5.2), and Expired Medicine
+   (SPEC.md §6.1's 50/50 heal/harm). M7's default: Beer and an unresolved
+   Inverter are entered the same way as Glass — select the item, then `l`/`b`
+   — and Expired Medicine is entered with two new keys, `y` (healed) / `n`
+   (harmed), since no existing key names a binary outcome. These three keys
+   are implemented in `buckshotcalc/tui/app.py` and are not a game-rule
+   choice, only an input-model gap; a different UI convention could replace
+   them without touching `buckshotcalc/engine/`. *Impact: TUI usability
+   only — no effect on `P(win)` or any engine value.*
 
 ---
 

@@ -28,10 +28,19 @@ class Action:
     steal: Item | None = None  # set iff item is ADRENALINE
 
     def __str__(self) -> str:
+        """Seat-neutral rendering.
+
+        `SHOOT_OPPONENT` is deliberately rendered as "SHOOT OPPONENT" here,
+        not "SHOOT DEALER" — this action fires from *either* seat (the
+        Dealer takes it against us too), and hardcoding the player's
+        opponent's name here was a defect (see the M7 milestone brief). A
+        seat-aware label for the operator's own display lives in
+        `buckshotcalc.tui.analysis.action_label`, not here.
+        """
         if self.kind is ActionKind.SHOOT_SELF:
             return "SHOOT SELF"
         if self.kind is ActionKind.SHOOT_OPPONENT:
-            return "SHOOT DEALER"
+            return "SHOOT OPPONENT"
         assert self.item is not None
         if self.item is Item.ADRENALINE:
             assert self.steal is not None

@@ -324,6 +324,22 @@ class Solver:
         nodes = self._nodes - nodes_before
         return SearchResult(value=val, children=children, nodes=nodes, cap_reached=cap)
 
+    def has_cached_reload_table(self) -> bool:
+        """Whether a valid reload table is already available, without building one.
+
+        Purely additive query used by the TUI (SPEC.md §7.7, M7 brief): the
+        real `rules.toml`-scale sweep takes on the order of 19 minutes and
+        has never completed (docs/decisions-pending.md items 1-3), so the
+        TUI must check this *before* calling `evaluate`/`value` on a
+        position that might reach a reload boundary — never trigger the
+        build from a render/event path. Returns `True` if the in-memory
+        table is already built, or if a fingerprint-matching cache file is
+        on disk; `False` otherwise. Never builds or writes anything itself.
+        """
+        if self._reload_table is not None:
+            return True
+        return _read_cache(self.rules, self.mode) is not None
+
     def reload_value(self, hp_player: int, hp_dealer: int, max_hp: int) -> float:
         """`P(player wins)` from a fresh, unresolved load at this health (SPEC.md §7.4).
 

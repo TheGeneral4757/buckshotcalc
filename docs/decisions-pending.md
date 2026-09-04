@@ -76,6 +76,79 @@ evidence of nothing yet, and SPEC §15.9 records that the bias runs *upward*.
 Re-measure at production scale once decision 1 is settled. Do not let the
 reduced-scale null propagate into anyone's confidence.
 
+## 5. Whether the TUI should auto-start the reload-table build in the background
+
+**Status: open. Introduced in M7.**
+
+The TUI (`buckshotcalc/tui/app.py`) checks `Solver.has_cached_reload_table()`
+before ever calling `evaluate`/`value`, and never triggers `_compute_reload_table`
+itself: with no cache on disk it shows a persistent yellow "RELOAD TABLE NOT
+BUILT" status and stays there for the whole session rather than attempting
+(and hanging on, per decision 1's numbers) a build.
+
+The alternative — kick off `solver.reload_value(...)` in a background thread
+worker at startup, non-blocking by construction (`asyncio.to_thread`) — was
+considered and declined for this milestone. It would not violate the "never
+block the UI" constraint (SPEC.md §7.5/§7.7: it is not on the render or event
+path either way), but it silently commits the machine to burning a full core
+for the length of the ~19-minute-per-sweep, never-yet-completed build, every
+session, with no operator opt-in. That is a real cost/UX tradeoff — CPU/battery
+against "recommendations become available if you leave it running long enough"
+— and CLAUDE.md is explicit that this kind of dial belongs here, not in a
+silent default buried in `app.py`.
+
+Nobody has decided whether the auto-build default is worth it, or whether it
+should instead be an explicit operator action (which would need a new keybind,
+since §9's table is otherwise full — also unresolved, see SPEC.md §15.15's
+sibling problem of extending the input model). Blocks: recommendations are
+unavailable out of the box against the shipped `rules.toml` until either this
+is decided or decision 1 is settled and a table is committed/cached ahead of
+time.
+
+## 5. Auto-building the reload table in the background
+
+**Status: open.**
+
+M7 will not start a reload-table build on its own: at shipped scale that is
+~19 min/sweep of CPU burned for the length of a session with no operator
+consent, and the operator may simply not need reload values in the position
+they are actually in. The TUI instead shows a persistent yellow
+`RELOAD TABLE NOT BUILT` condition and declines to recommend.
+
+The alternative — build on launch, or on first approach to an empty chamber —
+would make the tool useful in late-load positions without a manual step, at
+the cost of an unannounced multi-minute CPU burn. Depends on decision 1.
+
+## 6. Our belief cannot represent a mixture, and two Dealer actions need one
+
+**Status: open. Found in M7 review; recorded as SPEC.md §15.16(b).**
+
+`GameState` holds one chamber, so our belief is always a single point. That is
+correct for everything we observe, and for the Dealer's Glass (private value,
+*known* slot). It is wrong for the Dealer's Inverter on an unresolved shell:
+that is a chance node we do not observe, so our true posterior is a mixture
+over both branches. M7 asks the operator for the pre-flip value they cannot
+know, which fabricates knowledge rather than merely misplacing it.
+
+Options, unmeasured: (a) forbid the entry and mark the chamber degraded until
+the next observation collapses it; (b) let `Session` hold a weighted set of
+candidate `GameState`s and have the TUI report an averaged `P(win)`; (c) accept
+the over-commitment and document it. (b) is the correct model and the most
+invasive — it changes what "the state" means everywhere above the engine.
+
+Same shape, lower stakes: the Dealer's Burner Phone (§15.16(a)) picks a slot we
+cannot see, so `dealer_knows` gets an operator's guess.
+
+## 7. Two M7 interaction affordances are unbuilt
+
+**Status: open, small.**
+
+Both were in the operator's M7 design decisions and neither is implemented:
+arrow-key navigation as a secondary path (keys are currently the only way to
+interact), and `[?]` as a real help overlay rather than the status-line legend
+it is today. Neither affects correctness; both affect how the tool feels to
+use under time pressure, which is the point of §8.
+
 ---
 
 ## Settled

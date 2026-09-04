@@ -523,7 +523,7 @@ def test_legal_actions_stable_order():
 
 def test_action_str_labels():
     assert str(Action(ActionKind.SHOOT_SELF)) == "SHOOT SELF"
-    assert str(Action(ActionKind.SHOOT_OPPONENT)) == "SHOOT DEALER"
+    assert str(Action(ActionKind.SHOOT_OPPONENT)) == "SHOOT OPPONENT"
     assert str(Action(ActionKind.USE, Item.HANDSAW)) == "USE HANDSAW"
     assert (
         str(Action(ActionKind.USE, Item.ADRENALINE, Item.HANDSAW))
