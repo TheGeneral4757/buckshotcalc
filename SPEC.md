@@ -1,7 +1,6 @@
 # BuckshotCalc — Engineering Specification
 
-**Gamble Limited Ltd — Internal**
-Confidential. Private repository. Not for distribution.
+Engineering specification. MIT licensed; see LICENSE.
 
 | | |
 |---|---|
@@ -9,7 +8,7 @@ Confidential. Private repository. Not for distribution.
 | Version | 1.0 |
 | Status | Approved for implementation |
 | Date | 2026-09-02 |
-| Owner | Gamble Limited Ltd |
+| Owner | thestrongest |
 
 ---
 
@@ -31,6 +30,49 @@ Rules of engagement for implementers:
 - Build in the milestone order in §14. Each milestone has acceptance criteria.
 
 ---
+
+
+### 0.1 Engineering non-negotiables
+
+These five rules govern every change to this codebase. Code throughout cites
+them by number.
+
+1. **Do not invent game rules.** If it is not in §3, it is not established.
+   Use the stated default and add an entry to §15.
+2. **Do not hardcode anything that lives in `rules.toml`.** Damage values, HP
+   options, shell counts, the Dealer's item priority order, the adrenaline
+   cap — all of it is loaded. A literal `2` next to the word "damage" is a
+   bug.
+3. **The engine is pure stdlib.** `buckshotcalc/engine/` and
+   `buckshotcalc/sim/` may import only the standard library, so the solver
+   stays importable and testable headless. Third-party dependencies
+   (`textual`, `rich`) live only in `buckshotcalc/tui/`. Enforced by
+   `tests/test_layering.py`.
+4. **Build in milestone order** (§14). Do not start a milestone before its
+   predecessor's acceptance criteria pass.
+5. **Never leak the player's knowledge into the Dealer's decisions.** The
+   Dealer knows a slot only if it resolved that slot itself
+   (`GameState.dealer_knows`). This is the single easiest way to make every
+   recommendation silently wrong. See `docs/dealer-knowledge.md` before
+   touching `dealer.py` or the chance-node logic in `solver.py`.
+
+Supporting conventions worth stating because the code cites them:
+
+- `from __future__ import annotations` at the top of every module; all state
+  is `@dataclass(frozen=True, slots=True)`, since states are memo keys and
+  everything reachable from `GameState` must be hashable and immutable.
+- Docstrings cite the spec section they implement, so a reviewer can check a
+  transition against the table without reconstructing intent.
+- Comments name the confidence level (`ASSUMED`, `LIKELY`, `VERIFIED`) where
+  a rule is uncertain, so it is greppable.
+- **No `print` in engine or sim library code.** Harnesses get a `main()`.
+- `rules.toml` lives at `buckshotcalc/rules.toml` (§11) and is packaged with
+  the wheel. `engine/rules.py` resolves it relative to the package; every
+  other module takes a loaded `Rules` object, never a path.
+- Engineering decisions with measurable tradeoffs are recorded in
+  `docs/decisions-pending.md` rather than settled silently in a commit. Game
+  rule uncertainty goes to §15 instead, and is resolved by editing
+  `rules.toml`.
 
 ## 1. Product overview
 
@@ -160,8 +202,9 @@ emptied chamber is *not* a terminal node. See §7.4.
   shell is fired *or ejected*. In practice a turn always ends in a shot, so the
   saw applies to the shot you are about to take — but **saw + beer wastes the
   saw**, which the solver must model as a real (and losing) action sequence.
-- **Handcuffs clear at end of round**, and cannot be stacked on an already-cuffed
-  opponent (operator-confirmed).
+- **Handcuffs clear at the start of every load** (observed; stronger
+  than, and subsuming, "end of round" — a reload is a fresh load, see §15.12),
+  and cannot be stacked on an already-cuffed opponent (operator-confirmed).
 
 **Burner Phone indices are relative.** The phone reports a shell *N positions
 from now*, not an absolute slot. Ejecting a shell with beer shifts the index —
@@ -183,34 +226,43 @@ assuming an optimal opponent.
 
 - It does **not** cheat and does **not** see the shell order.
 - It knows the chambered shell if: it used a Magnifying Glass, **only one shell
-  remains**, or (Double or Nothing) it deduced the shell via Burner Phone.
+  remains** (both modes, unconditional), or (**Double or Nothing only**) it
+  deduced the shell via general count-closure over public totals — this is
+  strictly more than "via Burner Phone": any exhaustion of one shell type in
+  the public pool closes it, whether or not a phone was involved.
 - It does **not** learn anything from *your* item use. It will shoot you with a
   blank your phone revealed, and shoot itself with a live one.
 
-**Shooting decision:**
+**Shooting decision** — the "majority rule" branch below is **also Double or
+Nothing only**, `VERIFIED` by observation (the endless-mode flag).
+In the base campaign, an unknown chambered shell is always the flat 50/50
+coin flip, regardless of the live/blank split:
 
 ```
 if knows_chambered_shell:
     LIVE  -> shoot PLAYER
     BLANK -> shoot SELF
-else:                                   # "majority rule"
+elif endless:                          # "majority rule" -- DoN only
     live > blank -> shoot PLAYER
     blank > live -> shoot SELF
     live == blank -> uniform 50/50 coin flip
+else:                                  # base campaign: count-blind
+    uniform 50/50 coin flip
 ```
 
 **Item usage — each condition is an IF AND ONLY IF:**
 
 | Item | Condition |
 |---|---|
-| Handcuffs | **Always**, whenever held and the player is not already cuffed |
+| Handcuffs | **Always**, whenever held, the player is not already cuffed, **and** more than one shell remains (`VERIFIED`, §15.17) |
 | Cigarettes | Below max HP |
-| Expired Medicine | Below max HP **and** HP ≥ 2 (it never risks killing itself) |
+| Expired Medicine | Below max HP, HP ≥ 2 (never risks killing itself), **and** it holds no cigarettes (`VERIFIED`, §15.17) |
 | Handsaw | It intends to shoot the player |
-| Beer | It knows the shell is blank, **or** it does not know the shell is live |
+| Beer | (It knows the shell is blank, **or** it does not know the shell is live) **and** more than one shell remains (`VERIFIED`, §15.17) |
 | Inverter | It **knows** the chambered shell is blank (flipping it live to shoot you) |
 | Adrenaline | The player holds an item it wants **and** it does not already hold that item |
-| Magnifying Glass | The chambered shell is unknown — `LIKELY`, see §15.1 |
+| Magnifying Glass | The chambered shell is unknown **and** more than one shell remains — `VERIFIED`, see §15.1 |
+| Burner Phone | More than two shells remain (`size > 2`) — `VERIFIED`, see §15.8. Unrelated to whether any future slot is resolved |
 
 **Exploitable consequences.** These are strategy checks: a correct solver should
 discover them unprompted, and their absence from its output indicates a bug.
@@ -225,20 +277,41 @@ discover them unprompted, and their absence from its output indicates a bug.
 - Beer in the Dealer's hands usually **helps you**: its ejections reveal shells
   and shorten the round, returning first-move advantage to you sooner.
 
-### 3.4 Priority ordering — `ASSUMED`
+### 3.4 Priority ordering — `VERIFIED` mechanism, `ACCEPTED APPROXIMATION` in v1
 
-The exact order in which the Dealer evaluates its item conditions is not
-documented. The default order below is a reasoned guess and **must live in
-`rules.toml` as an editable list**, because it changes solver output.
+Observation settles what was previously `ASSUMED`, and settles it in a way
+our model cannot represent exactly.
+
+The Dealer does not evaluate its items against a fixed global priority. It
+walks **its own item rack in the order the items were dealt to it**, and
+fires the first item whose own condition is satisfied. Each rack position
+holds one item, so at most one condition is tested per position: the
+evaluation is a type switch over that position's item, not a priority list.
+Holding `[cigarettes, glass]` it uses the cigarettes; holding
+`[glass, cigarettes]` it uses the glass — even though both items' conditions
+are identical in either case.
+
+This is not the fixed, global priority order §3.4 previously assumed — it is
+per-Dealer, per-round state (rack order from the deal), which `GameState`
+does not carry. Exactly reproducing it needs item acquisition order modelled
+as Dealer state, which is a real modelling cost (see
+`docs/decisions-pending.md`'s entry on it) that has not been paid for v1.
+
+**v1's decision:** keep the fixed-list approximation below, config-driven via
+`rules.toml`'s `dealer.item_priority`, and document it as a **known,
+deliberate approximation** rather than an open question — this is no longer
+"we don't know the real order," it is "we know the real mechanism and have
+chosen not to model it yet."
 
 ```
 handcuffs > cigarettes > expired_medicine > magnifying_glass
           > burner_phone > beer > adrenaline > inverter > handsaw > shoot
 ```
 
-Rationale: healing and control precede information, information precedes
-shell manipulation, and the handsaw resolves last because it depends on the
-shooting decision that all prior steps inform.
+Rationale for the chosen fixed order (ours, not the game's): healing and
+control precede information, information precedes shell manipulation, and the
+handsaw resolves last because it depends on the shooting decision that all
+prior steps inform.
 
 ---
 
@@ -497,8 +570,15 @@ before the search contributes anything. Reaching ±0.005 needs ~113 samples,
 i.e. ~34 min/sweep — so the cost and the accuracy dials are coupled and
 neither can be set without the other.
 
-Three accelerations are deferred, **not alternatives** — they are independent
-layers and compose, and the ordering below is by reward per unit of effort:
+**Status: items 1 and 2 have shipped (M8.5); item 3 has not.** The table
+above is the *baseline* they were measured against, kept as the before-half
+of the comparison. A full 29-key sweep now completes rather than dying on
+memory, which is what unblocks §12.1 (see `docs/decisions-pending.md` item
+3). The accuracy floor in the note above is unchanged — that is a sampling
+property, not a performance one, and §12.1's budget still has to absorb it.
+
+Three accelerations, **not alternatives** — they are independent layers and
+compose, and the ordering below is by reward per unit of effort:
 
 1. **Parallelize the sweep across table keys.** The keys within a sweep are
    independent by construction: Jacobi iteration already reads a frozen
@@ -507,6 +587,18 @@ layers and compose, and the ordering below is by reward per unit of effort:
    bounds memory for free, since each worker holds only its own key's memo
    (~869 K entries) instead of the union. Stdlib, and no change to the
    recursion.
+
+   **Shipped (M8.5).** Worker count is `solver.reload_workers` in
+   `rules.toml`: `-1` = auto (every visible core, the shipped default), `0`
+   or `1` = serial, `n` = exactly `n`. The sentinel exists because TOML has
+   no null and a literal core count in a committed config would be a
+   machine-specific constant. Because the pool uses the "spawn" start
+   method, **any caller of `Solver.reload_value` must be import-safe** — a
+   script without an `if __name__ == "__main__":` guard re-enters the build
+   in every worker and spawns recursively. Both shipped harnesses are
+   guarded. The independence claim that justifies the whole item is asserted
+   directly, not argued: `test_reload_table_parallel_matches_serial` requires
+   the serial and parallel tables to be bit-for-bit equal.
 2. **Pack the memo key into an integer.** The key is currently a whole frozen
    `GameState` — costly to hash and costly to retain. The state is small
    enough to bit-pack (two bits per chamber slot, both HPs, ten item counts,
@@ -514,15 +606,40 @@ layers and compose, and the ordering below is by reward per unit of effort:
    constant-factor cut in both memory and hashing. Pure Python; it changes
    only how the memo is keyed, never what a state *is*, so §5.3's
    canonicalization remains the thing that defines state identity.
+
+   **Shipped (M8.5)** as `engine/memo_key.py`. Injectivity is property-tested
+   in `tests/test_memo_key.py`, and was additionally checked against a live
+   reload build (4,867 distinct packed keys, zero collisions) — a lossy pack
+   would return one state's value for another, which no test of the *solver*
+   would catch.
 3. **Run the precompute under PyPy.** This profile — recursive, dict-heavy,
-   pointer-chasing — is close to PyPy's best case, typically 5–15× for no code
-   change. It applies only to the offline precompute, whose output is a cached
+   pointer-chasing — is close to PyPy's best case; the estimate here was
+   5–15× for no code change.
+
+   **Measured: 2.5×, not 5–15×.** Same build (Double or Nothing, 29 keys, 4
+   samples, 16 workers), CPython 3.13 vs PyPy 3.11.15/7.3.23: 78 s/sweep
+   against 31.5 s/sweep, 12 sweeps either way, and *bit-identical residuals
+   at every sweep* — so this is a pure speedup, not a different answer. The
+   original range was optimistic, likely because the work is already spread
+   across 16 processes, so per-process JIT warmup is paid 16 times over a
+   sweep that only lasts ~30 s. Still the single largest available win, and
+   still no code change. Peak RSS 334 MB. It applies only to the offline precompute, whose output is a cached
    table (§7.4); the interactive TUI path stays on CPython, so Textual is
    unaffected. Requires PyPy ≥ 3.11 for `tomllib`, per §11.
 
 Together these should take the precompute to a few minutes per sweep with
 bounded memory, which is very likely enough: this is a one-time cost whose
 result lands in the fingerprint-keyed disk cache.
+
+**Measured end to end (M8.5 + progress instrumentation).** The sweep count
+was the missing quantity in every estimate above — it is now known, because
+the build reports it: the residual falls by a roughly constant factor per
+sweep (linear convergence, as Jacobi on a contraction should), and **12
+sweeps** reach `1e-6` for Double or Nothing. At 4 samples / 16 workers that
+is 15.6 min under CPython and 6.5 min under PyPy. Scaling the per-sweep cost
+by the sample count (the item-draw loop is linear in it) puts the shipped
+64-sample DoN build at roughly **4.2 h under CPython, 1.7 h under PyPy** —
+the first time this number has existed rather than being a range.
 
 **A native (Rust/PyO3) engine core is deliberately *not* on this list.** It
 would be the largest single win — a bit-packed `HashMap<u64, f32>` would erase
@@ -558,6 +675,38 @@ colourblind use.
 | Dim grey | Ranked alternatives |
 | Yellow | Warnings, uncertainty, search cap reached |
 
+**Layout — amended 2026-09-05.** The original mock (kept below) put the
+recommendation in the middle of a single column and hid the analysis board and
+the key list behind toggles. The shipped layout is a banner over three columns,
+sized for a wide monitor, with nothing behind a toggle at all:
+
+```
+╭─ ROUND 3 ─────────────────────────────────────────────────────────────────────────────╮
+│              ◀◀◀   YOUR TURN — the gun is in your hands   ▶▶▶                         │
+│   ┏━┓ ┃  ┏━━     CHANCE YOU WIN THIS ROUND                                            │
+│   ┗━┫ ┃  ┣━┓  %  ▶▶  SHOOT YOURSELF                                                   │
+│   ┗━┛ ┃▪ ┗━┛     why: the shell in the gun is a BLANK — shooting yourself costs       │
+│                       nothing and you keep the gun.                                   │
+╰───────────────────────────────────────────────────────────────────────────────────────╯
+╭─ DEALER ──────────────╮ ╭─ ITEMS ───────────────────╮ ╭─ WHAT ELSE YOU COULD DO ─────╮
+│ HEALTH ♥ ♥ ♥ ♡  3/4   │ │              YOU  DEALER  │ │ ▶ SHOOT YOURSELF  91.6% ████ │
+│ STATUS ⛓ CUFFED       │ │ [c] cigarettes ●●    ·    │ │   USE THE SAW     88.2% ███░ │
+│ KNOWS  shells 1       │ │ [h] handcuffs   ·    ●    │ ╰──────────────────────────────╯
+╰───────────────────────╯ │ [b] beer        ●    ·    │ ╭─ WHAT HAS HAPPENED ──────────╮
+╭─ THE GUN ─────────────╮ │ [s] saw         ·    ·    │ │ · you used the magnifier     │
+│ 3 LIVE · 5 BLANK      │ │ [m] magnifier  ●●    ●    │ │ ▸ the dealer shot you — LIVE │
+│ ┌────┐┌────┐┌────┐    │ │ …                         │ ╰──────────────────────────────╯
+│ │▸1  ││ 2  ││ 3  │    │ ╰───────────────────────────╯ ╭─ KEYS ───────────────────────╮
+│ │████││██░░││░░░░│    │ ╭─ NEW ROUND ───────────────╮ │ every binding, permanently   │
+│ │LIVE││ 40%││BLNK│    │ │ LIVE ◂3▸ BLANK ◂5▸ HP ◂4▸ │ │ on screen — see §9           │
+│ └────┘└────┘└────┘    │ ╰───────────────────────────╯ ╰──────────────────────────────╯
+╰───────────────────────╯
+▸ ready
+```
+
+<details>
+<summary>Superseded original mock (pre-2026-09-05)</summary>
+
 ```
 ┌─ BUCKSHOTCALC · GAMBLE LIMITED LTD ──── ROUND 2 · MAX HP 4 · DEALER ─┐
 │                                                                       │
@@ -585,23 +734,84 @@ colourblind use.
 └───────────────────────────────────────────────────────────────────────┘
 ```
 
+</details>
+
 **Display requirements:**
 
 - Alternatives always show their win %, because **the gap matters more than the
   rank**. 71% vs 70% means either is fine; 71% vs 40% means do not improvise.
 - Mark strictly wasted actions with `✗` (e.g. an information item whose answer
   cannot change the decision).
-- Show the chamber as discrete slots: `●` resolved live, `○` resolved blank,
-  `?` unresolved — so known future shells from a phone are visible in place.
+- Show the chamber as discrete slots, so known future shells from a phone are
+  visible in place. Amended 2026-09-05: each slot is a **card carrying its own
+  chance of firing** — `LIVE` / `BLNK` in words when resolved, a percentage and
+  a bar when not — which reads faster than `● ○ ?` and keeps the glyphs from
+  being the only thing distinguishing a live slot from a blank one.
 - Status flags (`SAWED OFF`, `CUFFED`) are always rendered when active.
-- `[a]` swaps the recommendation panel for the analysis board: per-item
-  valuations, projected line of play, per-slot probability table, and search
-  diagnostics (nodes evaluated, cap reached, CFR convergence in v2). Same
-  computation, more of it shown.
+- The analysis board's contents are **no longer a toggle** (amended
+  2026-09-05): per-slot probabilities are the gun panel's slot cards, per-item
+  valuations are the `USE …` rows of the alternatives panel, and the search
+  diagnostics (nodes evaluated, cap reached) are a dim line beneath them. A
+  toggle contradicted §8's own opening requirement — everything visible
+  simultaneously, no drill-down — and cost the letter `a`, which items need.
+  CFR convergence joins that line in v2.
+- Whose turn it is is stated in words across the full width of the banner, and
+  the recommendation carries a plain-language *why* line under it.
+- Items the mover holds but that could not change anything right now (a saw on
+  an already-sawed gun, cigarettes at full health) are **dimmed, never
+  hidden**: the action stays legal and reachable, the keystroke stays in the
+  same place, and the operator can see it would be wasted.
+- Nothing may paint a background colour — the operator's terminal is
+  translucent. Emphasis is weight, glyphs and borders.
 
 ---
 
 ## 9. Input model
+
+**Amended 2026-09-05** by the operator's redesign brief, which supersedes the
+original key table below it. The rule that produced the amendment: *one key,
+one meaning.* The first table shipped a bare letter that meant "use the item in
+that slot" or "declare it held" depending on the rack, and `d` meant both "shot
+the dealer" and "the dealer's side"; both were the cause of the mis-keyed
+events §9 says are the failure mode that kills a tool like this.
+
+| Key | Action |
+|---|---|
+| `↑` then `←`/`→` | The shot was at yourself — and it was a blank / a live shell |
+| `↓` then `←`/`→` | The shot was at the other one — blank / live |
+| *letter* | You have one of that item (see `tui/analysis.PREFERRED_KEYS`) |
+| SHIFT + *letter* | The dealer has one of that item |
+| `space` then *letter* | That item was used, by whoever is moving |
+| `-` then *letter* | Take one of that item away |
+| `tab` | Focus the inline NEW ROUND steppers; `←`/`→` change, `tab` cycles |
+| `enter` | Start a round with those numbers — health resets |
+| `ctrl+l` | The gun was reloaded mid-round — health and items carry |
+| `ctrl+z` | Undo (unbounded history stack); the log says what it undid |
+| `esc` | Back out of the question on screen |
+| `ctrl+q` | Quit |
+
+Items own every bare letter, which is what allows the letters to be mnemonic
+(`b` beer, `s` saw, `p` phone). Nothing else may bind one. The arrow keys are
+shared between shot entry and the NEW ROUND row; exactly one of the two owns
+them at a time, the setup row owns them only while focused, and the focused
+state is drawn on the panel.
+
+There is **no help screen and no `[e]` edit grammar**: every binding is printed
+permanently on the dashboard (§8), and item counts, which the edit grammar
+mostly existed to fix, are now a keystroke each in either direction. The
+remaining `Session.edit_*` methods stay on the API for tests and for a future
+desync-recovery surface.
+
+**Undo is unbounded and every field is directly editable.** The failure mode
+that kills a tool like this is a single mis-keyed event silently poisoning every
+subsequent recommendation, with no way back. Recovery must be trivial.
+
+Every keypress applies immediately with no confirmation. Ambiguous keys are
+resolved by a modal prefix (`space`, `-`) shown on the question line, never by
+a silent state-dependent reinterpretation.
+
+<details>
+<summary>Superseded original key table (pre-2026-09-05)</summary>
 
 | Key | Action |
 |---|---|
@@ -617,12 +827,7 @@ colourblind use.
 | `a` | Toggle the analysis board |
 | `q` | Quit |
 
-**Undo is unbounded and every field is directly editable.** The failure mode
-that kills a tool like this is a single mis-keyed event silently poisoning every
-subsequent recommendation, with no way back. Recovery must be trivial.
-
-Every keypress applies immediately with no confirmation. Ambiguous keys are
-resolved by a modal prefix (`g`, `p`), never by a prompt.
+</details>
 
 ---
 
@@ -647,15 +852,19 @@ buckshotcalc/
     actions.py     legal action generation and transitions (§6)
     solver.py      memoized expectimax, reload value table (§7)
     dealer.py      the Dealer's deterministic policy (§3.3)
+    memo_key.py    bit-packed memo keys for the precompute (§7.7 item 2)
     cfr.py         (v2) multiplayer mixed-strategy solver
   tui/
     app.py         Textual app, keybinds, state synchronization
     panels.py      chamber, players, recommendation, analysis board
-    theme.py       Gamble Limited Ltd palette and branding
+    session.py     live GameState, §9 event application, undo (stdlib only)
+    analysis.py    action labels and item valuations (stdlib only)
+    theme.py       colour palette and branding
   sim/
     montecarlo.py  simulation harness (§12.1)
     corpus.py      known-position agreement tests (§12.2)
     tables.py      item-value reference table generation
+    reload_bench.py  reload precompute benchmark harness (§7.7)
   rules.toml
 tests/
 docs/
@@ -740,6 +949,7 @@ criteria pass.
 | M6 | Agreement corpus (§12.2) | ≥90% agreement; all disagreements documented |
 | M7 | TUI (§8, §9) | Full dashboard; <16 ms redraw; undo and edit both work |
 | M8 | Item-value tables | Generated cheat sheet for common positions |
+| M8.5 | Reload precompute performance (§7.7 items 1–2) | Full 29-key sweep completes; parallel table bit-identical to serial; memo key injective |
 | — | **v1 ships** | |
 | M9 | CFR engine (§7.6) | Converges heads-up; exploitability reported |
 | M10 | Logging + adaptive (§13) | Profiling improves win rate against a scripted suboptimal opponent |
@@ -752,37 +962,58 @@ criteria pass.
 Defaults are conservative. Every item here is a `rules.toml` edit, not a code
 change.
 
-1. **Dealer's Magnifying Glass condition** — `LIKELY`. Sourced from a fan
-   reimplementation, not the game: "uses it whenever the chambered shell is
-   unknown." Plausible but unconfirmed, and the Dealer plainly does not always
-   hold one. Default: as stated. *Impact: moderate — affects how often the
-   Dealer reaches a known-shell state.*
-2. **Dealer item priority order** (§3.4) — `ASSUMED`. Undocumented. Default as
-   listed, config-driven. *Impact: moderate — changes which lines the Dealer
-   takes when holding several items.*
+1. **Dealer's Magnifying Glass condition** — `VERIFIED` by observation, with
+   a guard our earlier draft lacked: it fires only when the Dealer does not
+   already know the chambered shell **and** more than one shell remains
+   (size = shells remaining in the chamber, chambered one included).
+   The size guard is arguably moot on its own — at size == 1
+   `knows_shell_when_one_remains` already makes "does not know" false —
+   but is implemented anyway (`dealer.glass_requires_min_shells_remaining`)
+   so the two conditions are not coupled by accident. *Impact: moderate —
+   affects how often the Dealer reaches a known-shell state, and now also
+   correctly never fires on the last shell.*
+2. **Dealer item priority order** (§3.4) — no longer an open question. The
+   real mechanism is `VERIFIED` by observation (a walk over the
+   Dealer's item rack in *array/deal order*, not a global priority — see
+   §3.4) and is **structurally inexpressible** in `GameState` without adding
+   item-acquisition order as Dealer state. v1's decision, not a rule
+   question: keep the fixed-list approximation, config-driven as before, and
+   document it as a deliberate, accepted approximation (see
+   `docs/decisions-pending.md`). *Impact: moderate — changes which lines the
+   Dealer takes when holding several items; unchanged from the prior
+   estimate now that the approximation is named rather than assumed away.*
 3. **Reload value approximation** (§7.4) — is the fixed point accurate enough,
    or is full recursive modeling of the item draft required? To be settled
    empirically against Monte Carlo. *Impact: high in long rounds.*
-4. **Burner Phone index semantics** — `LIKELY`. One source states indices are
-   relative and shift on ejection. §5's sequence model handles this correctly;
-   confirm from play. *Impact: low — only when combining phone with beer.*
+4. **Burner Phone index semantics** — `VERIFIED` by observation: the
+   phone's recorded targets are dropped in lockstep with the
+   chamber on every eject, i.e. indices are relative and shift on ejection
+   exactly as assumed. §5's sequence model handles this correctly.
+   *Impact: low — only when combining phone with beer.*
 5. **Adrenaline chain depth** — the cap (default 6) is ours, not the game's.
    Verify no real position legitimately exceeds it. *Impact: low.*
 6. **Multiplayer parameters** — health totals, shell counts, item dealing, and
    turn timers are all unconfirmed; sources are thin. Not blocking v1.
    *Impact: blocks v2.*
-7. **Double or Nothing health reset** — confirm health resets each round in DoN
-   exactly as in the campaign. If it ever carried across rounds, the objective
-   in §1.1 would need revisiting. *Impact: high if wrong, low probability.*
-8. **Dealer's Burner Phone condition** — `ASSUMED`. §3.3's item table states an
-   IF-AND-ONLY-IF for eight items, but `burner_phone` appears in §3.4's priority
-   order with no condition of its own. Default by analogy with the Magnifying
-   Glass: the Dealer uses it whenever it holds one and an unresolved future
-   shell exists. Config key `dealer.uses_burner_phone_when_future_shell_unknown`.
-   *Impact: moderate in Double or Nothing — it governs how often the Dealer
-   reaches a known-shell state on a later slot, and therefore how much of its
-   §3.3 "majority rule" guessing it replaces with knowledge. Nil in the base
-   game, where it holds no phone.*
+7. **Double or Nothing health reset** — `VERIFIED` by observation:
+   the round-start routine resets health unconditionally at the start of every round in
+   Double or Nothing, exactly as in the campaign. It never carries across
+   rounds, so §1.1's objective stands as stated. *Impact: was high if wrong;
+   confirmed correct.*
+8. **Dealer's Burner Phone condition** — `VERIFIED` by observation,
+   and the previous `ASSUMED` default (by analogy with the Magnifying Glass:
+   "fires whenever an unresolved future shell exists") was **wrong**. The
+   real condition has nothing to do with whether a future slot is resolved —
+   precisely: `size > 2` (at least three shells remaining, chambered one
+   included). Config key `dealer.burner_phone_min_shells_remaining` (default
+   3), replacing the old `uses_burner_phone_when_future_shell_unknown`
+   boolean. *Impact: moderate in Double or Nothing — it now correctly never
+   fires with only two shells left (previously it did, whenever the one
+   future slot was unresolved), and correctly fires at three-or-more shells
+   even when every future slot happens to already be resolved, which
+   previously suppressed it and now instead wastes the phone (see §5.1 and
+   `engine/actions.py::_use_burner_phone`). Nil in the base game, where it
+   holds no phone.*
 9. **The Dealer's private future knowledge** — `ASSUMED` modelling choice, not
    a game rule. When the Dealer uses a Burner Phone it learns a future shell we
    never observe, and it may act on that knowledge several turns later, while we
@@ -793,6 +1024,18 @@ change.
    chamber. See `docs/dealer-knowledge.md`. *Impact: Double or Nothing only, and
    only when the Dealer holds a phone — but it biases `P(win)` upward, so M5
    must measure the bias rather than assume it is small.*
+
+   Addendum (correctness-patch item 4): the *target distribution* itself —
+   which slot the Dealer's own phone would land on — is now `VERIFIED`:
+   uniform over every slot `1..n-1`, including already-resolved ones, which
+   simply waste the draw. This narrows what the unobservable "guess" in
+   `docs/dealer-knowledge.md`'s residual note actually ranges over, but does
+   **not** resolve the observability gap (we still never see which slot was
+   drawn or what it held) and does **not** change where the solver branches:
+   the fix only corrected `engine/actions.py::_use_burner_phone`'s
+   distribution, which both seats' phone use already routed through, and left
+   `dealer.py`'s lazy-branching-at-slot0-only rule untouched. No new strategy
+   fusion was introduced.
 10. **What the Dealer "wants" from Adrenaline** — `ASSUMED`. §3.3 conditions the
    Dealer's Adrenaline on "the player holds an item it wants **and** it does not
    already hold that item". The second clause is precise; the first is not —
@@ -806,25 +1049,20 @@ change.
    §3.3's own listed exploit; a tighter one makes Adrenaline nearly dead in its
    hands. The default sits between them and is the one consistent with every
    other Dealer condition being an IF AND ONLY IF.*
-11. **Who moves first after a mid-round reload** — `ASSUMED`. §3.1 step 4 says
-   "the player always moves first", and step 5 routes a reload back through the
-   item and loading phases into the main phase — which reads as the player
-   moving first on every fresh load, not only on a fresh round. Nothing states
-   it directly. Config key `round.player_moves_first_after_reload`. *Impact:
-   moderate and one-sided. The first mover on a fresh chamber holds a real
-   edge (a free blank self-shot chain is available to them first), so if this
-   is wrong every reload value is biased upward by roughly the size of that
-   edge, and reload values feed every non-terminal line in a long round.*
-12. **Whether handcuffs survive a reload** — `ASSUMED`. §3.2 says cuffs clear at
-   *end of round*; a reload is not the end of a round, so a cuff applied on the
-   last shell of a load could plausibly still deny the first turn of the next
-   one. Default: they clear. This is also what keeps §7.4's reload table
+11. **Who moves first after a mid-round reload** — `VERIFIED` by observation: the round-start routine runs unconditionally on reload, and health
+   is left untouched — the player moves first on every fresh load, exactly as
+   defaulted. Config key `round.player_moves_first_after_reload`. *Impact:
+   was moderate and one-sided if wrong; confirmed correct, so no bias.*
+12. **Whether handcuffs survive a reload** — `VERIFIED` by observation, and our earlier phrasing was weaker than the truth: cuffs clear at
+   the **start of every load**, not merely "at end of round" (§3.2's
+   phrasing, now corrected to match) — a reload is a fresh load, so this
+   subsumes the end-of-round case rather than being a separate exception to
+   it. The boolean outcome our default assumed (cuffs do not survive a
+   reload) is correct either way. This is also what keeps §7.4's reload table
    three-dimensional — a surviving cuff is state the key `(hp_player,
    hp_dealer, max_hp)` cannot carry, and honouring it exactly would need a
-   fourth dimension. Config key `round.cuffs_clear_on_reload`. *Impact: low
-   frequency, high local magnitude. It only fires when the chamber empties on
-   the shot immediately after a cuff, but in those positions it swings a full
-   turn.*
+   fourth dimension. Config key `round.cuffs_clear_on_reload`. *Impact: was
+   low frequency, high local magnitude if wrong; confirmed correct.*
 13. **The reload table ignores carried-over items** — `ASSUMED` modelling
    choice, not a game rule, and the one place §7.4's design is knowingly
    approximate. §3.1 step 5 sends a reload back through the item phase, where
@@ -874,18 +1112,42 @@ change.
    slot is known to be 0 even though its value is not. Two cases are not
    harmless: (a) the Dealer's **Burner Phone** checks a *future* slot, and
    nothing on screen says which, so `dealer_knows` cannot be populated
-   faithfully — M7 asks the operator to name the slot, which is a guess; and
+   faithfully — M7 asked the operator to name the slot, which is a guess; and
    (b) the Dealer's **Inverter** on an unresolved shell (§5.2) is a chance
    node whose branch we do not observe, so our correct posterior is a
    *mixture* over both branches, which a single `GameState` cannot represent
    — M7 asks the operator for the pre-flip value, which they cannot know.
-   Both currently over-commit our belief to one branch. *Impact: both run
-   through `dealer_knows`/the chamber and so can move `P(win)` in either
-   direction; (b) is the more serious because it fabricates knowledge rather
-   than merely misplacing it. Neither is a game-rule question — the rules are
-   clear — so neither is a `rules.toml` edit; resolving (b) properly needs a
-   belief-state representation decision, recorded in
-   `docs/decisions-pending.md`.*
+   *Impact: both run through `dealer_knows`/the chamber and so can move
+   `P(win)` in either direction; (b) is the more serious because it
+   fabricates knowledge rather than merely misplacing it. Neither is a
+   game-rule question — the rules are clear — so neither is a `rules.toml`
+   edit.*
+
+   **(b) is now settled** as option (a) of `docs/decisions-pending.md` item
+   6: the entry is refused rather than guessed. `Session` keeps the pre-flip
+   chamber — the one chamber that commits to neither branch — spends the
+   item, and sets `Session.degraded`; the TUI replaces the recommendation
+   with a `BELIEF DEGRADED` notice until a real observation of slot 0 (a
+   fired shell, a Glass, a Beer) collapses it. This applies to **either
+   seat's** Inverter, not only the Dealer's: nobody learns a shell by
+   inverting it, so the operator could never answer the prompt for their own
+   Inverter either. A weighted belief over candidate states — option (b) of
+   that entry, and the correct model — remains unbuilt; this is containment,
+   not a solution.
+
+   **(a) is now settled too**, on the operator's instruction: they cannot see
+   which slot the Dealer's phone checked, so they are no longer asked. The
+   prompt is removed and `Session.record_dealer_phone` takes the slot from
+   `engine.dealer.dealer_phone_target` — the single rule the search already
+   applies to every *future* Dealer phone use it evaluates. This does not
+   make the slot known; it is still the fixed index-1 assumption whose bias
+   §15.9 describes and `docs/decisions-pending.md` item 10 keeps open. What
+   it fixes is *whose* assumption it is, and an inconsistency nobody had
+   noticed: the operator's answer could contradict what the solver assumed
+   the Dealer knew in every line searched from that same position. The TUI
+   now says the slot is assumed rather than observed, and unlike (b) nothing
+   is suppressed — our belief about the *shells* is untouched by a Dealer
+   information action, only our model of what the Dealer knows.
 15. **§9's input model does not cover every observation the TUI needs** —
    `ASSUMED`, M7. §9 lists dedicated keys for a fired shot (`l`/`b` + `s`/`d`)
    and for Glass/Phone results (`g`, `p`), but three item uses are also
@@ -895,12 +1157,57 @@ change.
    (SPEC.md §6.1's 50/50 heal/harm). M7's default: Beer and an unresolved
    Inverter are entered the same way as Glass — select the item, then `l`/`b`
    — and Expired Medicine is entered with two new keys, `y` (healed) / `n`
-   (harmed), since no existing key names a binary outcome. These three keys
+   (harmed), since no existing key names a binary outcome.
+
+   **Superseded for the Inverter.** The unresolved-Inverter prompt was
+   removed when §15.16(b) was settled: the operator cannot observe that
+   branch, so asking was inviting a guess. Selecting an Inverter now takes
+   no follow-up key in either case — a resolved slot 0 flips exactly, an
+   unresolved one degrades the belief. Beer and Expired Medicine keep the
+   keys described here. These three keys
    are implemented in `buckshotcalc/tui/app.py` and are not a game-rule
    choice, only an input-model gap; a different UI convention could replace
    them without touching `buckshotcalc/engine/`. *Impact: TUI usability
    only — no effect on `P(win)` or any engine value.*
+17. **Mode-gated Dealer AI, and three previously-unmodelled conditions** —
+   `VERIFIED` by observation of the Dealer's behaviour, settled by
+   the same read that produced items 1, 2, 4, 7, 8, 11, 12 above. Not
+   previously an open question because it was previously unknown to be a
+   question at all:
+   - The "majority rule" shooting decision (§3.3) and the Dealer's general
+     count-closure deduction (`dealer_view`'s `deduce()` beyond the trivial
+     one-shell-remaining case) are both endless-mode gated:
+     campaign-mode Dealers are count-blind and flip a fair coin regardless of
+     the live/blank split. §3.3's table is written as if this holds
+     universally; it holds only in Double or Nothing. Config: `[mode]` in
+     `rules.toml` (`mode.mode = "double_or_nothing"`, the shipped default)
+     read via `Rules.is_endless`. *Impact: nil for v1 (ships
+     double_or_nothing, behaviour is unchanged and tested identical) — but
+     material for anyone who later targets the base campaign, which is
+     exactly why this is now explicit rather than silently assumed
+     universal.*
+   - Handcuffs, Beer, and the Magnifying Glass all carry a `size != 1` guard
+     (never fire on the last shell) that v1 lacked. Config keys
+     `dealer.{handcuffs,beer,glass}_requires_min_shells_remaining` (all 2).
+     *Impact: a real, verified correction to the Dealer's action sequence at
+     n=1 — but see the milestone report: in this engine, `P(win)` is
+     provably unaffected by the handcuffs/beer guards specifically, because
+     `round.cuffs_clear_on_reload` (§15.12) discards cuff state and
+     `V_reload` is keyed on HP alone (§7.4), and because at n=1 the shot's
+     target and damage are already forced regardless of what a
+     chamber-neutral item does first. The glass guard is likewise moot on
+     its own per item 1 above, kept only to decouple the two conditions.*
+   - Expired Medicine gained a real, previously unmodelled conjunct:
+     "holds no cigarettes" — the Dealer will not use it while holding any cigarettes.
+     Config key `dealer.medicine_requires_no_cigarettes_held`. *Impact:
+     unreachable under the *shipped* `dealer.item_priority` (cigarettes
+     strictly precedes expired_medicine, and cigarettes' condition is a
+     strict subset of medicine's, so cigarettes always preempts whenever
+     both could matter) — real and measurable only under a non-default
+     priority order, or if a future priority change moves medicine ahead of
+     cigarettes. See `tests/test_solver.py` for a worked example
+     (`P(win)` 0.5625 -> 0.5 under a medicine-first order).*
 
 ---
 
-*Gamble Limited Ltd — Internal. Confidential.*
+*MIT licensed — see LICENSE.*
