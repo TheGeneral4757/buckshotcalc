@@ -42,6 +42,25 @@ class GameMode(IntEnum):
     BASE = 0
     DOUBLE_OR_NOTHING = 1
 
+    @property
+    def config_name(self) -> str:
+        """The `rules.toml` key for this mode, e.g. `"double_or_nothing"`."""
+        return self.name.lower()
+
+    @classmethod
+    def from_config_name(cls, name: str) -> GameMode:
+        """Look up a `GameMode` by its `rules.toml` key.
+
+        Raises `KeyError` if `name` is not a known mode's `config_name`.
+        """
+        try:
+            return _CONFIG_NAME_TO_MODE[name]
+        except KeyError:
+            raise KeyError(f"unknown mode name: {name!r}") from None
+
+
+_CONFIG_NAME_TO_MODE: dict[str, GameMode] = {mode.config_name: mode for mode in GameMode}
+
 
 class Item(IntEnum):
     """All ten items, in `rules.toml` declaration order (SPEC.md §3.2)."""

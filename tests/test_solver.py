@@ -6,7 +6,7 @@ import random
 
 import pytest
 
-from buckshotcalc.engine.actions import ActionKind
+from buckshotcalc.engine.actions import Action, ActionKind
 from buckshotcalc.engine.dealer import dealer_step
 from buckshotcalc.engine.rules import Rules, default_rules, load_rules
 from buckshotcalc.engine.solver import Solver
@@ -17,6 +17,7 @@ from buckshotcalc.engine.state import (
     Item,
     ItemCounts,
     Player,
+    Shell,
 )
 from tests.test_rules import _load_real_dict, _write_toml
 from tests.test_state import random_chamber_state
@@ -667,7 +668,7 @@ def test_reload_fixed_point_deterministic_full_scale(tmp_path):
 
 # ---------------------------------------------------------------------------
 # Config keys with no implementation behind them must fail loudly
-# (CLAUDE.md non-negotiable #2). A key that is read and discarded is worse
+# (SPEC.md §0.1 (2)). A key that is read and discarded is worse
 # than one that is unsupported: the run looks exact and is not.
 # ---------------------------------------------------------------------------
 
@@ -817,3 +818,124 @@ def test_dealer_node_is_a_weighted_average_not_a_minimum():
         f"only {discriminating} Dealer nodes had disagreeing branches; this test "
         "cannot distinguish a min node from a policy node without them"
     )
+
+
+# ---------------------------------------------------------------------------
+# Correctness patch (decompiled-source items 2-4) — solver-level P(win)
+# evidence, against the exact closed-form reload stub so the numbers below
+# are exact, not sampled.
+# ---------------------------------------------------------------------------
+
+
+def test_last_shell_size_guard_does_not_move_p_win_handcuffs():
+    """Item 2 (handcuffs `size != 1` guard): n=1, guaranteed BLANK, Dealer
+    holds only handcuffs.
+
+    Hand-computed: whatever the Dealer does with its now-guard-blocked
+    handcuffs, the shell is known BLANK (closure always applies at n<=1), so
+    the self-shot is deterministic and harmless either way, the chamber
+    empties, and `round.cuffs_clear_on_reload` (SPEC.md §15.12) wipes any
+    cuff the old, unguarded code would have applied before the reload
+    boundary is ever consulted — which is keyed on `(hp_player, hp_dealer,
+    max_hp)` alone (SPEC.md §7.4) and never looks at `cuffed` or `turn`. So
+    `P(win)` is provably identical before and after this fix at hp=(2, 2):
+    `reload_value(2, 2, 3) == 2/(2+2) == 0.5` either way — the guard is a
+    real, verified correction to the Dealer's action *sequence* (see
+    `test_dealer.py`), not to `P(win)` in this engine's architecture. This
+    is worth asserting exactly rather than assuming: it is the negative
+    finding reported alongside items 2/3/4.
+    """
+    chamber = ChamberState.create((None,), 0, 1)  # n=1, guaranteed BLANK
+    items = (ItemCounts.empty(), ItemCounts.of(handcuffs=1))
+    state = GameState.create(chamber, (2, 2), 3, Player.DEALER, items=items)
+    solver = _stub_solver(RULES, GameMode.DOUBLE_OR_NOTHING)
+    assert solver.value(state) == pytest.approx(0.5)
+
+
+def test_medicine_never_fires_while_dealer_holds_cigarettes(tmp_path):
+    """Item 3 (`!hasCigs` conjunct): fails against the code before the fix.
+
+    Under the *shipped* `dealer.item_priority` (cigarettes strictly before
+    expired_medicine), this guard is structurally unreachable — cigarettes'
+    own condition (`hp < max_hp`) is a strict subset of medicine's
+    (`hp < max_hp and hp >= 2`), so whenever the Dealer holds both and
+    medicine could fire, cigarettes already fired first via the priority
+    walk. Reported as a finding, not papered over: see the milestone report.
+
+    To exercise the guard at all, this reorders the priority so
+    expired_medicine is checked first — item_priority is config-driven
+    precisely so this is a legitimate rules.toml, not a code change
+    (SPEC.md §3.4). Position: Dealer holds both cigarettes and
+    expired_medicine, hp=(3, 2), max_hp=3 (hp=2 satisfies both
+    `< max_hp` and `>= medicine_requires_hp_at_least`).
+
+    Hand-computed against the closed-form reload stub: with the guard,
+    cigarettes fires deterministically (+1 heal, dealer hp 2->3), which
+    never reaches a reload boundary this call (chamber still holds both
+    shells) — `dealer_step` returns exactly one branch, `USE(CIGARETTES)`.
+    Before the fix, expired_medicine fires as a chance node instead (0.5
+    heal-to-max, 0.5 harm to hp=1), which is strictly worse in expectation
+    here since cigarettes already gets the Dealer to a safe, deterministic
+    heal — this test pins the post-fix action and its resulting value.
+    """
+    overrides = {
+        "dealer.item_priority": [
+            "expired_medicine",
+            "handcuffs",
+            "cigarettes",
+            "magnifying_glass",
+            "burner_phone",
+            "beer",
+            "adrenaline",
+            "inverter",
+            "handsaw",
+        ]
+    }
+    rules = _custom_rules(tmp_path, overrides)
+    chamber = ChamberState.create((None, None), 1, 1)
+    items = (ItemCounts.empty(), ItemCounts.of(cigarettes=1, expired_medicine=1))
+    state = GameState.create(chamber, (3, 2), 3, Player.DEALER, items=items)
+
+    branches = dealer_step(state, rules)
+    assert len(branches) == 1
+    weight, actions, _successor = branches[0]
+    assert weight == pytest.approx(1.0)
+    assert actions == (Action(ActionKind.USE, Item.CIGARETTES),)
+
+    solver = _stub_solver(rules, GameMode.DOUBLE_OR_NOTHING)
+    assert solver.value(state) == pytest.approx(0.5)
+
+
+def test_burner_phone_min_shells_denies_a_same_turn_heal(tmp_path):
+    """Item 4 (`size > 2` condition, and the uniform-over-all-slots
+    distribution): fails against the code before the fix.
+
+    Before the fix, the Dealer's burner_phone condition read "any future
+    slot unresolved"; here every slot is already resolved
+    (`dealer_knows={0,1,2}`), so the old condition is false and the Dealer's
+    priority walk falls through to Adrenaline, stealing and using the
+    player's cigarettes for a deterministic +1 heal before the chamber's
+    known LIVE round ends its turn. After the fix, the condition is purely
+    `size > 2` (here size == 3), so the phone fires anyway — on an all-
+    resolved chamber this uniformly wastes the Dealer's only item use this
+    turn (`solver.max_items_per_turn` forced to 1) and the Dealer takes the
+    known LIVE shot at the player *without* healing first.
+
+    Position: chamber (LIVE, BLANK, BLANK) fully known to the Dealer, Dealer
+    holds burner_phone + adrenaline (no cigarettes of its own), player holds
+    cigarettes, hp=(3, 2), max_hp=3.
+    """
+    rules = _custom_rules(tmp_path, {"solver.max_items_per_turn": 1})
+    chamber = ChamberState.create((Shell.LIVE, Shell.BLANK, Shell.BLANK), 0, 0)
+    items = (ItemCounts.of(cigarettes=1), ItemCounts.of(burner_phone=1, adrenaline=1))
+    state = GameState.create(
+        chamber, (3, 2), 3, Player.DEALER, items=items, dealer_knows=frozenset({0, 1, 2})
+    )
+
+    branches = dealer_step(state, rules)
+    assert len(branches) == 1
+    _weight, actions, _successor = branches[0]
+    assert actions[0].item is Item.BURNER_PHONE
+
+    solver = _stub_solver(rules, GameMode.DOUBLE_OR_NOTHING)
+    assert solver.value(state) == pytest.approx(0.6)

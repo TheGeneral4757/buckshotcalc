@@ -397,19 +397,38 @@ def _use_magnifying_glass(state: GameState) -> tuple[Outcome, ...]:
 
 
 def _use_burner_phone(state: GameState) -> tuple[Outcome, ...]:
-    """Uniform over eligible slots (index > 0, unresolved), then reveal for that slot.
+    """Uniform over every non-chambered slot, then reveal for that slot (correctness-patch item 4).
 
-    Legal (and a no-op) even with no eligible slot, per the milestone brief.
+    Observed: a uniform draw over `1 .. len - 1`, inclusive at both
+    ends, over *every* slot with index > 0, including slots already resolved
+    (for us). Drawing an already-resolved slot is legal and simply wastes the
+    phone: it produces a no-op successor rather than being excluded from the
+    draw, because the reveal tells us nothing we did not already know.
+    Previously this drew uniformly over *unresolved* slots only, which is
+    wrong whenever a future slot is already known — see SPEC.md §15.9's note
+    on the Dealer's own phone, which this does not touch (see `dealer.py`;
+    this function backs `USE(burner_phone)` for either seat and is the Dealer's
+    own resolution path too, unchanged by this fix).
+
+    Legal (and a no-op) even with no non-chambered slot at all, per the
+    milestone brief.
     """
     chamber = state.chamber
-    eligible = [i for i, s in enumerate(chamber.slots) if i > 0 and s is None]
-    if not eligible:
+    targets = list(range(1, len(chamber.slots)))
+    if not targets:
         return ((1.0, state),)
 
-    p_slot = 1.0 / len(eligible)
-    total = chamber.unknown_live + chamber.unknown_blank
+    p_slot = 1.0 / len(targets)
     outcomes: list[Outcome] = []
-    for idx in eligible:
+    for idx in targets:
+        if chamber.slots[idx] is not None:
+            # Already resolved: the draw still "spends" this slot's share of
+            # probability, but reveals nothing new — a genuine no-op branch,
+            # not an excluded one (item 4: this is what "wastes the phone"
+            # means).
+            outcomes.append((p_slot, state))
+            continue
+        total = chamber.unknown_live + chamber.unknown_blank
         if chamber.unknown_live > 0:
             new_chamber = chamber.resolve(idx, Shell.LIVE)
             weight = p_slot * (chamber.unknown_live / total)

@@ -29,6 +29,8 @@ from __future__ import annotations
 from buckshotcalc.engine.actions import (
     Action,
     ActionKind,
+    _end_turn,
+    _retain_turn,
     apply,
     item_cap_reached,
     legal_actions,
@@ -89,7 +91,18 @@ def dealer_view(state: GameState, rules: Rules) -> ChamberState:
     pool_blank = total_blank - sum(1 for v in resolved.values() if v is Shell.BLANK)
     view = ChamberState(slots, pool_live, pool_blank)
 
-    if rules.dealer.knows_shell_when_one_remains:
+    # Two distinct rules share the same `deduce()` mechanism but are gated
+    # differently (correctness-patch item 1). `n <= 1` is the trivial "only
+    # one shell left" case: with at most one unresolved slot, its type is
+    # forced from public totals alone and needs no deduction skill, so it is
+    # knowable in both modes (`knows_shell_when_one_remains`, unconditional).
+    # `n > 1` with the pool already closed to one type is the general
+    # count-closure deduction:
+    # In endless mode only, a Dealer that does not already know the shell
+    # runs its count-closure deduction. Gated on `rules.is_endless`; in the
+    # base campaign the
+    # Dealer does not perform this deduction at all.
+    if rules.dealer.knows_shell_when_one_remains and (n <= 1 or rules.is_endless):
         pre_slot0 = slots[0] if n > 0 else None
         view = view.deduce()
         if n > 0 and pre_slot0 is None and view.slots[0] is not None:
@@ -126,6 +139,13 @@ def _shot_distribution(view: ChamberState, rules: Rules) -> tuple[tuple[float, P
     `rules.dealer.unknown_shell_equal_coinflip` is read as P(shoot player);
     the value is symmetric (0.5) today so this reading is unverified but
     inconsequential — flagged in the milestone report.
+
+    The "majority rule" branches below are endless-mode gated
+    (correctness-patch item 1, `VERIFIED` by observation): in the base
+    campaign the Dealer is count-blind and always falls through to the plain
+    coinflip below, regardless of the live/blank split. `rules.is_endless`
+    reads v1's static `[mode]` declaration (`rules.toml`) — v1 ships
+    double_or_nothing, so this must stay unconditionally on for us today.
     """
     d = rules.dealer
     slot0 = view.slots[0] if len(view) > 0 else None
@@ -134,9 +154,9 @@ def _shot_distribution(view: ChamberState, rules: Rules) -> tuple[tuple[float, P
 
     live = view.total_live()
     blank = view.total_blank()
-    if live > blank and d.unknown_shell_more_live_shoots_player:
+    if live > blank and d.unknown_shell_more_live_shoots_player and rules.is_endless:
         return ((1.0, Player.PLAYER),)
-    if blank > live and d.unknown_shell_more_blank_shoots_self:
+    if blank > live and d.unknown_shell_more_blank_shoots_self and rules.is_endless:
         return ((1.0, Player.DEALER),)
 
     p = d.unknown_shell_equal_coinflip
@@ -167,24 +187,57 @@ def _condition_fires(item: Item, state: GameState, view: ChamberState, rules: Ru
     slot0 = view.slots[0] if n > 0 else None
 
     if item is Item.HANDCUFFS:
-        return d.always_uses_handcuffs
+        # The condition is: the player is not already cuffed, and more than
+        # one shell remains. The not-already-cuffed half
+        # half is the per-item precondition, checked by `legal_actions`
+        # (docstring above), not here — only the size guard is a condition.
+        return d.always_uses_handcuffs and n >= d.handcuffs_requires_min_shells_remaining
     if item is Item.CIGARETTES:
         return d.uses_cigarettes_below_max_hp and state.hp_of(Player.DEALER) < state.max_hp
     if item is Item.EXPIRED_MEDICINE:
         hp = state.hp_of(Player.DEALER)
+        dealer_cigarettes = state.items_of(Player.DEALER)[Item.CIGARETTES]
+        # The condition also requires that it holds no cigarettes and is
+        # not already using medicine.
+        # `!usingMedicine` is a re-entrancy guard against the game's own
+        # animation, not a game rule — deliberately not modelled; there is no
+        # analogous re-entrancy hazard in a pure functional transition. The
+        # "holds no cigarettes" clause IS a real, previously unmodelled game rule: the
+        # Dealer will not use medicine while holding any cigarettes at all.
         return (
             d.medicine_requires_below_max_hp
             and hp < state.max_hp
             and hp >= d.medicine_requires_hp_at_least
+            and (not d.medicine_requires_no_cigarettes_held or dealer_cigarettes == 0)
         )
     if item is Item.MAGNIFYING_GLASS:
-        return d.uses_glass_when_chambered_shell_unknown and slot0 is None
-    if item is Item.BURNER_PHONE:
-        return d.uses_burner_phone_when_future_shell_unknown and any(
-            s is None for s in view.slots[1:]
+        # The condition is: the Dealer does not already know the shell, and
+        # more than one shell remains. The size guard is
+        # arguably moot on its own — at size == 1 `knows_shell_when_one_remains`
+        # already makes `slot0 is not None`, so "does not know the shell" is already
+        # false — but implemented anyway so the two conditions are not
+        # coupled by accident (SPEC.md item 2 of the correctness patch).
+        return (
+            d.uses_glass_when_chambered_shell_unknown
+            and slot0 is None
+            and n >= d.glass_requires_min_shells_remaining
         )
+    if item is Item.BURNER_PHONE:
+        # VERIFIED by observation, superseding the previous ASSUMED
+        # "future shell unknown" condition (SPEC.md §15.8): the real
+        # condition is purely `size > 2`, with no dependency on whether any
+        # future slot is already resolved — a phone drawn onto an
+        # already-resolved slot is legal and simply wastes it (item 4 of the
+        # correctness patch; see `_use_burner_phone` in `actions.py`).
+        return n >= d.burner_phone_min_shells_remaining
     if item is Item.BEER:
-        return d.uses_beer_when_knows_blank_or_not_knows_live and slot0 != Shell.LIVE
+        # The condition is: the Dealer does not know the shell is live, and
+        # more than one shell remains.
+        return (
+            d.uses_beer_when_knows_blank_or_not_knows_live
+            and slot0 != Shell.LIVE
+            and n >= d.beer_requires_min_shells_remaining
+        )
     if item is Item.INVERTER:
         return d.uses_inverter_only_when_knows_blank and slot0 == Shell.BLANK
     if item is Item.HANDSAW:
@@ -232,6 +285,92 @@ def _adrenaline_want(
 
 
 # ---------------------------------------------------------------------------
+# The Dealer's own information items (Glass, Phone) — docs/dealer-knowledge.md
+# step 1: adds an index to `dealer_knows`, never resolves `state.chamber`.
+# ---------------------------------------------------------------------------
+
+
+def _use_dealer_info_item(
+    state: GameState, item: Item, target: int, rules: Rules
+) -> GameState:
+    """Consume `item` for the Dealer's own reveal without touching `state.chamber`.
+
+    `docs/dealer-knowledge.md` step 1 is explicit: a Dealer information action
+    "adds the index to `dealer_knows` and does not resolve the slot for us. No
+    chance node. The chamber's pool is untouched, because our belief is
+    untouched." Routing through `actions.apply`/`_use_magnifying_glass`/
+    `_use_burner_phone` would do exactly the opposite — resolve *our* chamber
+    from the Dealer's private draw — which is the shipped-since-M3 bug this
+    function exists to fix.
+
+    Charges the item count and the per-turn item-use cap identically to
+    `actions._apply_use`, and routes the turn through the very same
+    `_end_turn`/`_retain_turn` helpers (imported, not reimplemented) so a
+    future `rules.toml` change to `retains_turn` for either item is honoured
+    here exactly as it would be for any other item use — SPEC.md §0.1
+    non-negotiable #2, "no hardcoded rule values."
+
+    Parallel to (but a separate implementation from) `tui.session.Session
+    .record_dealer_info_action`, which exists for the identical reason on the
+    TUI's manual-tracking path over `Session`, not `GameState` — the two
+    types don't share a base, and `tui/` is allowed third-party imports the
+    engine must never take on (SPEC.md §0.1 (3)). The *rule* the
+    brief warns must not fork — charge the item, charge the cap, union
+    `target` into `dealer_knows`, leave the chamber alone — is the same in
+    both; only the plumbing differs.
+    """
+    dealer_items = state.items_of(Player.DEALER).with_delta(item, -1)
+    successor = (
+        state.with_items(Player.DEALER, dealer_items)
+        .with_items_used_this_turn(state.items_used_this_turn + 1)
+        .with_dealer_knows(state.dealer_knows | {target})
+    )
+    if rules.item_semantics.for_item(item).retains_turn:
+        return _retain_turn(successor)
+    if successor.winner() is None:
+        return _end_turn(successor)
+    return successor
+
+
+def dealer_phone_target(state: GameState, rules: Rules) -> int:
+    """The slot index recorded in `dealer_knows` for the Dealer's own Burner Phone.
+
+    VERIFIED source draws uniformly over every slot `1..n-1` (correctness-
+    patch item 4; SPEC.md §15.9's addendum), including already-resolved ones.
+    We never observe which slot was drawn or what it held — not even the
+    index — so branching `dealer_step` over that draw would let the search's
+    own downstream play diverge between branches we cannot actually tell
+    apart, which is exactly the strategy-fusion failure mode
+    `docs/dealer-knowledge.md`'s "branch lazily... never at the moment the
+    Dealer acquires it" rule exists to forbid: acquiring the phone's answer
+    does not disclose it (the doc's own table lists both Glass and Phone as
+    "Depends on value? no" / "What we observe? —"), unlike every behaviour
+    that legitimately earns a branch.
+
+    So v1 records a single, deterministic index rather than modelling the
+    true distribution: index 1, the slot nearest the chamber (unconditional —
+    `rules.dealer.burner_phone_min_shells_remaining` already guarantees at
+    least two non-chambered slots exist whenever this fires). This is an
+    ASSUMED engineering simplification, not a rule fact, and per SPEC.md
+    §15.9 it understates the Dealer (a real draw landing on a farther slot
+    would delay the Dealer's `dealer_view` gain past what this models, and a
+    real draw landing on an already-resolved slot wastes the phone entirely,
+    neither of which this single fixed choice can express). Left open, with
+    the reasoning and the alternative (branch and accept the fusion; or model
+    a belief instead of a point) recorded in `docs/decisions-pending.md`
+    rather than settled silently here — do not change this to a branch
+    without updating that entry.
+
+    Public (not `_`-prefixed) because `tui/session.py` must record a Dealer
+    phone use the *same* way: the operator cannot see which slot the Dealer
+    checked any more than the search can, so both seats of the problem have
+    to resolve it through this one function or the live session and the
+    search would silently assume different slots.
+    """
+    return 1
+
+
+# ---------------------------------------------------------------------------
 # Priority walk (SPEC.md §3.4) — config-driven order, never hardcoded.
 # ---------------------------------------------------------------------------
 
@@ -250,6 +389,12 @@ def _evaluate_from(
     handsaw evaluation in *this same decision* (its "doesn't fire" branch),
     so a later fallthrough to the shoot decision does not re-derive — and
     potentially contradict — the coinflip that decided the saw wasn't used.
+
+    Confirmed by observation (correctness-patch item 8): when the
+    Dealer holds an unused handsaw and does not know the shell, a single
+    `CoinFlip()` decides the target and whether to saw *simultaneously* — this
+    is exactly what threading `committed_target` through models. Left
+    unchanged.
     """
     priority = rules.dealer.item_priority
     avail_actions = legal_actions(state, rules)
@@ -326,6 +471,23 @@ def _evaluate_from(
         if not _condition_fires(item, state, view, rules):
             continue
         action = Action(ActionKind.USE, item)
+
+        if item is Item.MAGNIFYING_GLASS or item is Item.BURNER_PHONE:
+            # The Dealer's own information items never route through
+            # `apply()`: that would resolve the shell in *our* chamber, the
+            # M3-era bug docs/dealer-knowledge.md exists to prevent (step 1).
+            # Deterministic, single-branch — no chance node, matching the
+            # doc's "the chamber's pool is untouched, because our belief is
+            # untouched." The player's own use of either item is unaffected:
+            # it still routes through `apply` -> `_use_magnifying_glass` /
+            # `_use_burner_phone` below, which resolve *our* chamber as they
+            # always have. The seat distinction is made here, by whose turn
+            # this is (`_evaluate_from` only ever runs for `Player.DEALER`
+            # per `dealer_step`'s guard) — never by a guess about the action.
+            target = 0 if item is Item.MAGNIFYING_GLASS else dealer_phone_target(state, rules)
+            successor = _use_dealer_info_item(state, item, target, rules)
+            return [(weight, (action,), successor)]
+
         return [(weight * w2, (action,), s2) for w2, s2 in apply(state, action, rules)]
 
     # No item fired: shoot. Use the intent already committed by an earlier

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-from buckshotcalc.engine.state import Item
+from buckshotcalc.engine.state import GameMode, Item
 
 _DEFAULT_RULES_PATH = Path(__file__).resolve().parent.parent / "rules.toml"
 
@@ -175,6 +175,24 @@ class ItemSemantics:
 
 
 @dataclass(frozen=True, slots=True)
+class ModeConfig:
+    """Which mode's Dealer AI this `rules.toml` targets (correctness-patch item 1).
+
+    Distinct from the `GameMode` a `Solver` is constructed with (which
+    selects an *item list* for reload draws, SPEC.md §3.2/§7.4, and is
+    supplied per call): this is a static declaration of what the operator
+    actually plays, read only to gate the two Dealer AI branches in
+    `engine/dealer.py` that observation shows are conditioned on
+    the endless-mode flag (majority-rule shot targeting, and the Dealer's
+    private count-closure deduction). v1 targets Double or Nothing, so this
+    is `GameMode.DOUBLE_OR_NOTHING` today and the two gated behaviours must
+    stay byte-for-byte what they are now — only their conditionality is new.
+    """
+
+    mode: GameMode
+
+
+@dataclass(frozen=True, slots=True)
 class DealerConfig:
     knows_shell_after_own_magnifying_glass: bool
     knows_shell_when_one_remains: bool
@@ -183,16 +201,20 @@ class DealerConfig:
     unknown_shell_more_blank_shoots_self: bool
     unknown_shell_equal_coinflip: float
     always_uses_handcuffs: bool
+    handcuffs_requires_min_shells_remaining: int
     uses_cigarettes_below_max_hp: bool
     medicine_requires_below_max_hp: bool
     medicine_requires_hp_at_least: int
+    medicine_requires_no_cigarettes_held: bool
     uses_handsaw_only_when_shooting_player: bool
     uses_beer_when_knows_blank_or_not_knows_live: bool
+    beer_requires_min_shells_remaining: int
     uses_inverter_only_when_knows_blank: bool
     adrenaline_requires_wanted_item_not_held: bool
     adrenaline_wants_item_with_satisfied_condition: bool
     uses_glass_when_chambered_shell_unknown: bool
-    uses_burner_phone_when_future_shell_unknown: bool
+    glass_requires_min_shells_remaining: int
+    burner_phone_min_shells_remaining: int
     item_priority: tuple[Item, ...]
 
 
@@ -231,10 +253,25 @@ class Rules:
     items: ItemsConfig
     item_semantics: ItemSemantics
     dealer: DealerConfig
+    mode: ModeConfig
     turns: TurnsConfig
     round_: RoundConfig
     solver: SolverConfig
     fingerprint: str
+
+    @property
+    def is_endless(self) -> bool:
+        """Whether the two endless-mode gated Dealer AI branches are active.
+
+        Gates SPEC.md §3.3's majority-rule shot targeting and the Dealer's
+        private count-closure deduction (its count-closure deduction) in
+        `engine/dealer.py` — both `VERIFIED` by observation as
+        Double-or-Nothing-only; the base campaign's Dealer is count-blind and
+        flips a fair coin instead. `knows_shell_when_one_remains` is
+        deliberately NOT gated by this — a single remaining shell is knowable
+        in both modes.
+        """
+        return self.mode.mode is GameMode.DOUBLE_OR_NOTHING
 
 
 # ---------------------------------------------------------------------------
@@ -243,8 +280,8 @@ class Rules:
 
 # Items with a dealer usage condition in rules.toml; item_priority must cover
 # (be a superset of) these. Eight come from SPEC.md §3.3's IF-AND-ONLY-IF table;
-# burner_phone's is ASSUMED by us (SPEC.md §15.8) because §3.3 states none, yet
-# §3.4 lists it in the priority order.
+# burner_phone's is now `VERIFIED` by observation too (SPEC.md §15.8):
+# `size > 2`, unrelated to §3.3's silence on it.
 _ITEMS_WITH_DEALER_CONDITIONS: dict[str, str] = {
     "always_uses_handcuffs": "handcuffs",
     "uses_cigarettes_below_max_hp": "cigarettes",
@@ -254,7 +291,7 @@ _ITEMS_WITH_DEALER_CONDITIONS: dict[str, str] = {
     "uses_inverter_only_when_knows_blank": "inverter",
     "adrenaline_requires_wanted_item_not_held": "adrenaline",
     "uses_glass_when_chambered_shell_unknown": "magnifying_glass",
-    "uses_burner_phone_when_future_shell_unknown": "burner_phone",
+    "burner_phone_min_shells_remaining": "burner_phone",
 }
 
 
@@ -351,6 +388,7 @@ def load_rules(path: Path | None = None) -> Rules:
         "health",
         "items",
         "dealer",
+        "mode",
         "turns",
         "round",
         "solver",
@@ -365,6 +403,7 @@ def load_rules(path: Path | None = None) -> Rules:
     health = _load_health(raw["health"])
     items, item_semantics = _load_items(raw["items"])
     dealer = _load_dealer(raw["dealer"])
+    mode = _load_mode(raw["mode"])
     turns = _load_turns(raw["turns"])
     round_ = _load_round(raw["round"])
     solver = _load_solver(raw["solver"])
@@ -378,6 +417,7 @@ def load_rules(path: Path | None = None) -> Rules:
         items=items,
         item_semantics=item_semantics,
         dealer=dealer,
+        mode=mode,
         turns=turns,
         round_=round_,
         solver=solver,
@@ -579,16 +619,20 @@ def _load_dealer(table: dict) -> DealerConfig:
         "unknown_shell_more_blank_shoots_self",
         "unknown_shell_equal_coinflip",
         "always_uses_handcuffs",
+        "handcuffs_requires_min_shells_remaining",
         "uses_cigarettes_below_max_hp",
         "medicine_requires_below_max_hp",
         "medicine_requires_hp_at_least",
+        "medicine_requires_no_cigarettes_held",
         "uses_handsaw_only_when_shooting_player",
         "uses_beer_when_knows_blank_or_not_knows_live",
+        "beer_requires_min_shells_remaining",
         "uses_inverter_only_when_knows_blank",
         "adrenaline_requires_wanted_item_not_held",
         "adrenaline_wants_item_with_satisfied_condition",
         "uses_glass_when_chambered_shell_unknown",
-        "uses_burner_phone_when_future_shell_unknown",
+        "glass_requires_min_shells_remaining",
+        "burner_phone_min_shells_remaining",
         "item_priority",
     }
     _require_keys(table, expected, path)
@@ -602,6 +646,16 @@ def _load_dealer(table: dict) -> DealerConfig:
     item_priority = _item_tuple(table, "item_priority", path)
     if len(set(item_priority)) != len(item_priority):
         raise RulesError(f"{path}.item_priority: contains duplicate items")
+
+    for min_shells_key in (
+        "handcuffs_requires_min_shells_remaining",
+        "beer_requires_min_shells_remaining",
+        "glass_requires_min_shells_remaining",
+        "burner_phone_min_shells_remaining",
+    ):
+        value = _get(table, min_shells_key, int, path)
+        if value < 1:
+            raise RulesError(f"{path}.{min_shells_key}: must be >= 1, got {value}")
 
     return DealerConfig(
         knows_shell_after_own_magnifying_glass=_get(
@@ -617,16 +671,25 @@ def _load_dealer(table: dict) -> DealerConfig:
         ),
         unknown_shell_equal_coinflip=coinflip,
         always_uses_handcuffs=_get(table, "always_uses_handcuffs", bool, path),
+        handcuffs_requires_min_shells_remaining=_get(
+            table, "handcuffs_requires_min_shells_remaining", int, path
+        ),
         uses_cigarettes_below_max_hp=_get(table, "uses_cigarettes_below_max_hp", bool, path),
         medicine_requires_below_max_hp=_get(
             table, "medicine_requires_below_max_hp", bool, path
         ),
         medicine_requires_hp_at_least=_get(table, "medicine_requires_hp_at_least", int, path),
+        medicine_requires_no_cigarettes_held=_get(
+            table, "medicine_requires_no_cigarettes_held", bool, path
+        ),
         uses_handsaw_only_when_shooting_player=_get(
             table, "uses_handsaw_only_when_shooting_player", bool, path
         ),
         uses_beer_when_knows_blank_or_not_knows_live=_get(
             table, "uses_beer_when_knows_blank_or_not_knows_live", bool, path
+        ),
+        beer_requires_min_shells_remaining=_get(
+            table, "beer_requires_min_shells_remaining", int, path
         ),
         uses_inverter_only_when_knows_blank=_get(
             table, "uses_inverter_only_when_knows_blank", bool, path
@@ -640,11 +703,25 @@ def _load_dealer(table: dict) -> DealerConfig:
         uses_glass_when_chambered_shell_unknown=_get(
             table, "uses_glass_when_chambered_shell_unknown", bool, path
         ),
-        uses_burner_phone_when_future_shell_unknown=_get(
-            table, "uses_burner_phone_when_future_shell_unknown", bool, path
+        glass_requires_min_shells_remaining=_get(
+            table, "glass_requires_min_shells_remaining", int, path
+        ),
+        burner_phone_min_shells_remaining=_get(
+            table, "burner_phone_min_shells_remaining", int, path
         ),
         item_priority=item_priority,
     )
+
+
+def _load_mode(table: dict) -> ModeConfig:
+    path = "mode"
+    _require_keys(table, {"mode"}, path)
+    name = _get(table, "mode", str, path)
+    try:
+        mode = GameMode.from_config_name(name)
+    except KeyError:
+        raise RulesError(f"{path}.mode: unknown mode name {name!r}") from None
+    return ModeConfig(mode=mode)
 
 
 def _load_turns(table: dict) -> TurnsConfig:

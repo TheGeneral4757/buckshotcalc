@@ -135,6 +135,11 @@ def test_dealer_fields_match_file():
     assert rules.dealer.knows_shell_when_one_remains is True
     assert rules.dealer.unknown_shell_equal_coinflip == 0.5
     assert rules.dealer.medicine_requires_hp_at_least == 2
+    assert rules.dealer.medicine_requires_no_cigarettes_held is True
+    assert rules.dealer.handcuffs_requires_min_shells_remaining == 2
+    assert rules.dealer.beer_requires_min_shells_remaining == 2
+    assert rules.dealer.glass_requires_min_shells_remaining == 2
+    assert rules.dealer.burner_phone_min_shells_remaining == 3
     assert rules.dealer.item_priority == (
         Item.HANDCUFFS,
         Item.CIGARETTES,
@@ -146,6 +151,59 @@ def test_dealer_fields_match_file():
         Item.INVERTER,
         Item.HANDSAW,
     )
+
+
+# ---------------------------------------------------------------------------
+# [mode] — correctness-patch item 1: an explicit, loaded mode declaration.
+# ---------------------------------------------------------------------------
+
+
+def test_mode_field_matches_file():
+    from buckshotcalc.engine.state import GameMode
+
+    rules = load_rules()
+    assert rules.mode.mode is GameMode.DOUBLE_OR_NOTHING
+    assert rules.is_endless is True
+
+
+def test_mode_missing_table_raises(tmp_path: Path):
+    data = _load_real_dict()
+    del data["mode"]
+    path = _write_toml(tmp_path, data)
+    with pytest.raises(RulesError, match="mode"):
+        load_rules(path)
+
+
+def test_mode_unknown_value_raises(tmp_path: Path):
+    data = _load_real_dict()
+    data["mode"]["mode"] = "not_a_mode"
+    path = _write_toml(tmp_path, data)
+    with pytest.raises(RulesError, match="mode"):
+        load_rules(path)
+
+
+def test_mode_campaign_value_loads_and_is_not_endless(tmp_path: Path):
+    from buckshotcalc.engine.state import GameMode
+
+    data = _load_real_dict()
+    data["mode"]["mode"] = "base"
+    path = _write_toml(tmp_path, data)
+    rules = load_rules(path)
+    assert rules.mode.mode is GameMode.BASE
+    assert rules.is_endless is False
+
+
+# ---------------------------------------------------------------------------
+# Dealer size-guard keys (correctness-patch item 2) must be >= 1.
+# ---------------------------------------------------------------------------
+
+
+def test_glass_requires_min_shells_remaining_below_one_raises(tmp_path: Path):
+    data = _load_real_dict()
+    data["dealer"]["glass_requires_min_shells_remaining"] = 0
+    path = _write_toml(tmp_path, data)
+    with pytest.raises(RulesError, match="glass_requires_min_shells_remaining"):
+        load_rules(path)
 
 
 def test_turns_round_solver_fields_match_file():
@@ -381,13 +439,13 @@ def test_type_swapped_consumed_on_raises(tmp_path: Path):
 
 
 # ---------------------------------------------------------------------------
-# Dealer burner-phone condition (SPEC.md §15.8, ASSUMED)
+# Dealer burner-phone condition (SPEC.md §15.8, VERIFIED from decompiled source)
 # ---------------------------------------------------------------------------
 
 
 def test_dealer_burner_phone_condition_loaded():
     rules = load_rules()
-    assert rules.dealer.uses_burner_phone_when_future_shell_unknown is True
+    assert rules.dealer.burner_phone_min_shells_remaining == 3
 
 
 def test_item_priority_missing_burner_phone_raises(tmp_path: Path):

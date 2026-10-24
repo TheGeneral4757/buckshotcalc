@@ -95,7 +95,12 @@ retains_turn = true
 [items.expired_medicine]
 heal = 2                               # VERIFIED
 harm = 1                               # VERIFIED
-heal_probability = 0.5                 # VERIFIED - operator-confirmed 50/50
+# VERIFIED for the current build - observed behaviour:
+# `if (medicine_outcome < .5): dying = false`. NOTE: an older v1.2
+# another analysis of the same game reported 40/60 instead, i.e. this value has
+# drifted across a patch before. rules.toml is version-sensitive here and
+# should be re-checked against new game releases, not assumed stable.
+heal_probability = 0.5
 can_be_lethal = true                   # the -1 may reduce HP to 0 and lose the round
 retains_turn = true
 
@@ -103,8 +108,10 @@ retains_turn = true
 reveals_future_shell = true            # VERIFIED - never the chambered shell
 excludes_slot = 0                      # VERIFIED
 stacks = true                          # VERIFIED - multiple phones reveal more
-# LIKELY: index is RELATIVE to the current position, so ejecting a shell shifts
-# it. The sequence model in SPEC.md section 5 handles this automatically.
+# VERIFIED: the phone's recorded targets are held alongside the chamber and are
+# dropped in lockstep with the chamber, i.e. index is RELATIVE to the
+# current position and ejecting a shell shifts it. The sequence model in
+# SPEC.md section 5 handles this automatically.
 index_is_relative = true
 retains_turn = true
 
@@ -122,37 +129,81 @@ min_players = 3                        # VERIFIED - useless heads-up
 retains_turn = true
 
 # ---------------------------------------------------------------------------
+# Which mode this file's Dealer AI targets (correctness-patch item 1)
+# ---------------------------------------------------------------------------
+
+# VERIFIED - operator-confirmed: v1 targets Double or Nothing (the game calls
+# this "endless"). Read only by `Rules.is_endless` (engine/rules.py) to gate
+# the two Dealer AI branches observation shows are
+# the endless-mode flag-conditioned: the majority-rule shot target below, and
+# the count-closure deduction in `engine/dealer.py::dealer_view`. This is
+# DISTINCT from the per-solver `GameMode` argument (which only selects a
+# reload draw's item list, SPEC.md 3.2/7.4) - this is a static declaration of
+# what the operator actually plays, not a per-call parameter, because
+# `dealer.py`'s functions have only ever taken a loaded `Rules` object.
+[mode]
+mode = "double_or_nothing"
+
+# ---------------------------------------------------------------------------
 # The Dealer's deterministic policy
 # ---------------------------------------------------------------------------
 
 [dealer]
 # What the Dealer knows. It does NOT cheat and does NOT see the shell order.
 knows_shell_after_own_magnifying_glass = true    # VERIFIED
-knows_shell_when_one_remains = true              # VERIFIED
+# VERIFIED, and NOT gated by [mode] - a single remaining shell is knowable in
+# both endless and the base campaign (unlike the general count-closure
+# deduction gated by `dealer.py`'s `rules.is_endless`, below).
+knows_shell_when_one_remains = true
 learns_from_player_item_use = false              # VERIFIED - it does not "hear" your info
 
 # Shooting decision when the chambered shell is UNKNOWN ("majority rule").
-# VERIFIED across two independent sources.
+# VERIFIED by observation - and confirmed as the endless-mode flag-
+# gated: in the base campaign the Dealer is count-blind and flips a fair coin
+# regardless of the live/blank split. `rules.is_endless` (mode, above) gates
+# this in `engine/dealer.py::_shot_distribution`. Unconditional today only
+# because v1's shipped mode is double_or_nothing.
 unknown_shell_more_live_shoots_player = true
 unknown_shell_more_blank_shoots_self = true
 unknown_shell_equal_coinflip = 0.5
 
 # Item usage conditions. Each is an IF AND ONLY IF.
 always_uses_handcuffs = true                     # VERIFIED
+# VERIFIED - it fires when the player is not already cuffed AND more than
+# one shell remains; size = shells
+# remaining in the chamber, chambered one included. Handcuffs never fire on
+# the last shell.
+handcuffs_requires_min_shells_remaining = 2
 uses_cigarettes_below_max_hp = true              # VERIFIED
 medicine_requires_below_max_hp = true            # VERIFIED
 medicine_requires_hp_at_least = 2                # VERIFIED - never risks self-kill
+# VERIFIED - the condition includes "holds no cigarettes". The Dealer will not
+# use expired medicine while it holds any cigarettes at all.
+medicine_requires_no_cigarettes_held = true
 uses_handsaw_only_when_shooting_player = true    # VERIFIED
 uses_beer_when_knows_blank_or_not_knows_live = true   # VERIFIED
+# VERIFIED - it fires when the Dealer does not know the shell is live AND
+# more than one shell remains. Beer never
+# fires on the last shell.
+beer_requires_min_shells_remaining = 2
 uses_inverter_only_when_knows_blank = true       # VERIFIED - flips it live to shoot you
 adrenaline_requires_wanted_item_not_held = true  # VERIFIED
-uses_glass_when_chambered_shell_unknown = true   # LIKELY - SPEC.md 15.1
 
-# ASSUMED - undocumented. The Dealer's burner phone appears in item_priority
-# but SPEC.md 3.3 states no condition for it. Default by analogy with the
-# magnifying glass: use it whenever an unresolved future shell exists.
-# See SPEC.md 15.8.
-uses_burner_phone_when_future_shell_unknown = true   # ASSUMED
+# VERIFIED - it fires when the Dealer does not already know the chambered
+# shell AND more than one shell remains.
+uses_glass_when_chambered_shell_unknown = true
+# VERIFIED - the size guard above. Arguably moot on its own (at size == 1 the
+# Dealer already knows the shell via `knows_shell_when_one_remains`, so
+# "the Dealer does not know the shell" is already false) but implemented
+# anyway so the two
+# conditions are not coupled by accident.
+glass_requires_min_shells_remaining = 2
+
+# VERIFIED by observation - supersedes the previous ASSUMED
+# `uses_burner_phone_when_future_shell_unknown` default (SPEC.md 15.8), which
+# was wrong: the real condition has nothing to do with whether a future slot
+# is unresolved. Verbatim: `size > 2`.
+burner_phone_min_shells_remaining = 3
 
 # ASSUMED - SPEC.md 3.3 conditions the Dealer's adrenaline on the player holding
 # "an item it wants", without defining what it wants. Default: it wants item X
@@ -160,7 +211,14 @@ uses_burner_phone_when_future_shell_unknown = true   # ASSUMED
 # condition would currently fire. See SPEC.md 15.10.
 adrenaline_wants_item_with_satisfied_condition = true   # ASSUMED
 
-# ASSUMED - undocumented. Changes solver output; see SPEC.md 15.2.
+# DOCUMENTED and known to be structurally inexpressible, not merely ASSUMED -
+# see SPEC.md 15.2. The real Dealer walks its item rack in *array order*
+# (deal order) and fires the first slot whose type-condition holds - a single
+# `if` per iteration, so holding [cigarettes, glass] uses cigarettes while
+# [glass, cigarettes] uses the glass. Reproducing this exactly needs rack
+# order modelled as Dealer state, which v1 does not carry (see
+# docs/decisions-pending.md). This fixed list is a deliberate, accepted
+# approximation for v1, not a placeholder for an unknown priority.
 item_priority = [
   "handcuffs",
   "cigarettes",
@@ -187,11 +245,16 @@ base_damage = 1                        # VERIFIED
 [round]
 campaign_rounds_to_win = 3             # VERIFIED - 3 consecutive
 double_or_nothing_zero_hp_ends_run = true        # VERIFIED
-player_moves_first_after_reload = true  # ASSUMED - SPEC.md 15.11. Reload re-enters
-                                       # the main phase, and 3.1 step 4 says the
-                                       # player always moves first there.
-cuffs_clear_on_reload = true           # ASSUMED - SPEC.md 15.12. Keeps V_reload
-                                       # keyed on health alone (7.4).
+player_moves_first_after_reload = true  # VERIFIED - SPEC.md 15.11. The
+                                       # round-start routine runs
+                                       # unconditionally on reload and health is
+                                       # untouched.
+cuffs_clear_on_reload = true           # VERIFIED - SPEC.md 15.12. Observed:
+                                       # source: cuffs clear at the START of
+                                       # EVERY load, not merely "end of round" -
+                                       # stronger than our earlier phrasing, but
+                                       # the same boolean outcome. Keeps
+                                       # V_reload keyed on health alone (7.4).
 
 # ---------------------------------------------------------------------------
 # Solver tuning - ours, not the game's

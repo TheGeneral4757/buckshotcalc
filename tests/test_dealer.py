@@ -19,6 +19,7 @@ from buckshotcalc.engine.state import (
     Player,
     Shell,
 )
+from buckshotcalc.sim.tables import build_solver
 
 RULES = default_rules()
 REAL_RULES_PATH = Path(__file__).resolve().parent.parent / "buckshotcalc" / "rules.toml"
@@ -161,6 +162,81 @@ def test_more_lives_than_blanks_shoots_player():
     assert action == Action(ActionKind.SHOOT_OPPONENT)
 
 
+# ---------------------------------------------------------------------------
+# Mode gating (correctness-patch item 1) — the double_or_nothing path must
+# stay byte-for-byte identical; the campaign path must differ.
+# ---------------------------------------------------------------------------
+
+
+def test_double_or_nothing_majority_rule_unchanged(tmp_path: Path):
+    """v1's shipped mode: this must be exactly today's behaviour."""
+    rules = _rules_with_mode(tmp_path, "double_or_nothing")
+    assert rules.is_endless is True
+    more_live = make_state((None, None, None), unknown_live=2, unknown_blank=1)
+    action, _ = only_action(more_live, rules)
+    assert action == Action(ActionKind.SHOOT_OPPONENT)
+
+    more_blank = make_state((None, None, None), unknown_live=1, unknown_blank=2)
+    action, _ = only_action(more_blank, rules)
+    assert action == Action(ActionKind.SHOOT_SELF)
+
+
+def test_campaign_mode_ignores_majority_and_is_a_flat_coinflip(tmp_path: Path):
+    """The campaign path must differ: no majority rule, flat 50/50 regardless
+    of the live/blank split. Fails against code that does not gate
+    `_shot_distribution` on `rules.is_endless`."""
+    rules = _rules_with_mode(tmp_path, "base")
+    assert rules.is_endless is False
+
+    more_live = make_state((None, None, None), unknown_live=2, unknown_blank=1)
+    weights = action_weights(more_live, rules)
+    p = rules.dealer.unknown_shell_equal_coinflip
+    assert weights[Action(ActionKind.SHOOT_OPPONENT)] == pytest.approx(p)
+    assert weights[Action(ActionKind.SHOOT_SELF)] == pytest.approx(1.0 - p)
+
+    more_blank = make_state((None, None, None), unknown_live=1, unknown_blank=2)
+    weights = action_weights(more_blank, rules)
+    assert weights[Action(ActionKind.SHOOT_OPPONENT)] == pytest.approx(p)
+    assert weights[Action(ActionKind.SHOOT_SELF)] == pytest.approx(1.0 - p)
+
+
+def test_campaign_mode_disables_general_count_closure_beyond_one_shell(tmp_path: Path):
+    """The general (`n > 1`) count-closure deduction is endless-only. Load
+    L2 B0 across 2 slots (pool exhausted of blank at n=2): in
+    double_or_nothing the Dealer deduces the chambered shell from the
+    exhausted blank pool via public totals alone; in the base campaign it
+    does not, and stays genuinely ignorant of a shell it never resolved
+    itself, even though the same public totals are available to it."""
+    chamber = ChamberState.create((None, None), 2, 0)
+    state = GameState.create(chamber, (3, 3), 3, Player.DEALER)
+
+    don_rules = _rules_with_mode(tmp_path, "double_or_nothing")
+    view_don = dealer_view(state, don_rules)
+    assert view_don.slots[0] == Shell.LIVE  # closed via count-closure
+
+    second_dir = tmp_path / "campaign"
+    second_dir.mkdir()
+    campaign_rules = _rules_with_mode(second_dir, "base")
+    view_campaign = dealer_view(state, campaign_rules)
+    assert view_campaign.slots[0] is None  # NOT closed: base campaign is count-blind
+    assert view_campaign.p_live() == pytest.approx(1.0)  # still derivable from the pool alone
+
+
+def test_one_shell_remaining_closure_is_unconditional_across_modes(tmp_path: Path):
+    """`knows_shell_when_one_remains` is deliberately NOT endless-gated: a
+    single remaining shell is knowable in both modes."""
+    chamber = ChamberState.create((None,), 0, 1)
+    state = GameState.create(chamber, (3, 3), 3, Player.DEALER)
+
+    don_rules = _rules_with_mode(tmp_path, "double_or_nothing")
+    assert dealer_view(state, don_rules).slots[0] == Shell.BLANK
+
+    second_dir = tmp_path / "campaign"
+    second_dir.mkdir()
+    campaign_rules = _rules_with_mode(second_dir, "base")
+    assert dealer_view(state, campaign_rules).slots[0] == Shell.BLANK
+
+
 def test_equal_unknown_is_a_coinflip():
     state = make_state((None, None), unknown_live=1, unknown_blank=1)
     weights = action_weights(state)
@@ -193,6 +269,17 @@ def test_handcuffs_does_not_fire_when_opponent_already_cuffed():
     )
     weights = action_weights(state)
     assert Action(ActionKind.USE, Item.HANDCUFFS) not in weights
+
+
+def test_handcuffs_does_not_fire_on_the_last_shell():
+    """Regression for correctness-patch item 2: fails against the code before
+    the size guard, which fired unconditionally regardless of shells
+    remaining. Verbatim source: `!playerCuffed && size != 1`."""
+    state = make_state(
+        (None,), unknown_live=1, unknown_blank=0, items=dealer_items(handcuffs=1)
+    )
+    action, _ = only_action(state)
+    assert action != Action(ActionKind.USE, Item.HANDCUFFS)
 
 
 def test_cigarettes_fire_below_max_hp():
@@ -247,6 +334,49 @@ def test_medicine_never_risks_self_kill_at_hp_one():
     assert action != Action(ActionKind.USE, Item.EXPIRED_MEDICINE)
 
 
+def test_medicine_does_not_fire_while_dealer_holds_cigarettes():
+    """Regression for correctness-patch item 3: fails against the code before
+    the `!hasCigs` conjunct, which fired medicine here regardless of whether
+    the Dealer held cigarettes. Verbatim source: `... && !hasCigs && ...`.
+
+    Calls `_condition_fires` directly rather than going through
+    `dealer_step`'s priority walk: under the *shipped* `item_priority`
+    (cigarettes strictly before expired_medicine), holding cigarettes would
+    always make the priority walk fire cigarettes first regardless of this
+    guard, since cigarettes' own condition (`hp < max_hp`) is a strict subset
+    of medicine's — the guard would never be reached from the top. Calling
+    the predicate directly isolates the guard itself from that (separate,
+    also-real) reachability finding. See
+    `tests/test_solver.py::test_medicine_never_fires_while_dealer_holds_cigarettes`
+    for a `dealer_step`-level demonstration using a non-default priority
+    order, and the milestone report for why the default order matters here.
+    """
+    from buckshotcalc.engine.dealer import _condition_fires
+
+    state = make_state(
+        (None,),
+        unknown_live=1,
+        unknown_blank=0,
+        hp=(3, 2),
+        max_hp=3,
+        items=dealer_items(expired_medicine=1, cigarettes=1),
+    )
+    view = dealer_view(state, RULES)
+    assert _condition_fires(Item.EXPIRED_MEDICINE, state, view, RULES) is False
+
+    # Sanity: without the cigarettes held, the same HP position DOES want it.
+    state_no_cigs = make_state(
+        (None,),
+        unknown_live=1,
+        unknown_blank=0,
+        hp=(3, 2),
+        max_hp=3,
+        items=dealer_items(expired_medicine=1),
+    )
+    view_no_cigs = dealer_view(state_no_cigs, RULES)
+    assert _condition_fires(Item.EXPIRED_MEDICINE, state_no_cigs, view_no_cigs, RULES) is True
+
+
 def test_glass_fires_when_chambered_shell_unknown():
     state = make_state(
         (None, None), unknown_live=1, unknown_blank=1, items=dealer_items(magnifying_glass=1)
@@ -269,9 +399,13 @@ def test_glass_does_not_fire_once_dealer_already_knows():
     assert action != Action(ActionKind.USE, Item.MAGNIFYING_GLASS)
 
 
-def test_burner_phone_fires_when_future_shell_unresolved():
+def test_burner_phone_fires_when_at_least_three_shells_remain():
+    """Verbatim source condition: `size > 2` (correctness-patch item 4)."""
     state = make_state(
-        (None, None), unknown_live=1, unknown_blank=1, items=dealer_items(burner_phone=1)
+        (None, None, None),
+        unknown_live=1,
+        unknown_blank=2,
+        items=dealer_items(burner_phone=1),
     )
     action, _ = only_action(state)
     assert action == Action(ActionKind.USE, Item.BURNER_PHONE)
@@ -283,6 +417,33 @@ def test_burner_phone_does_not_fire_with_no_future_slot():
     assert action != Action(ActionKind.USE, Item.BURNER_PHONE)
 
 
+def test_burner_phone_does_not_fire_at_exactly_two_shells():
+    """Regression for the old (wrong) condition: this fails against the code
+    before correctness-patch item 4, which fired here because a future slot
+    (index 1) is unresolved — the real, source-verified condition is `size >
+    2`, so two shells remaining must NOT fire the phone regardless of what
+    that one future slot's state is."""
+    state = make_state(
+        (None, None), unknown_live=1, unknown_blank=1, items=dealer_items(burner_phone=1)
+    )
+    weights = action_weights(state)
+    assert Action(ActionKind.USE, Item.BURNER_PHONE) not in weights
+
+
+def test_burner_phone_fires_even_when_the_only_future_slot_is_already_resolved():
+    """`size > 2` has nothing to do with whether a future slot is resolved —
+    verbatim source, unlike our old ASSUMED analogy with the glass."""
+    state = make_state(
+        (None, Shell.BLANK, None),
+        unknown_live=1,
+        unknown_blank=1,
+        items=dealer_items(burner_phone=1),
+        dealer_knows=frozenset({1}),
+    )
+    action, _ = only_action(state)
+    assert action == Action(ActionKind.USE, Item.BURNER_PHONE)
+
+
 def test_beer_fires_when_unknown():
     state = make_state((None, None), unknown_live=1, unknown_blank=1, items=dealer_items(beer=1))
     action, _ = only_action(state)
@@ -291,8 +452,8 @@ def test_beer_fires_when_unknown():
 
 def test_beer_fires_when_knows_blank():
     state = make_state(
-        (Shell.BLANK,),
-        unknown_live=0,
+        (Shell.BLANK, None),
+        unknown_live=1,
         unknown_blank=0,
         items=dealer_items(beer=1),
         dealer_knows=frozenset({0}),
@@ -303,7 +464,23 @@ def test_beer_fires_when_knows_blank():
 
 def test_beer_does_not_fire_when_knows_live():
     state = make_state(
-        (Shell.LIVE,),
+        (Shell.LIVE, None),
+        unknown_live=0,
+        unknown_blank=1,
+        items=dealer_items(beer=1),
+        dealer_knows=frozenset({0}),
+    )
+    action, _ = only_action(state)
+    assert action != Action(ActionKind.USE, Item.BEER)
+
+
+def test_beer_does_not_fire_on_the_last_shell_even_when_known_blank():
+    """Regression for correctness-patch item 2: fails against the code before
+    the size guard, which fired unconditionally on `slot0 != LIVE` regardless
+    of shells remaining. Verbatim source: `knownShell != "live" && size != 1`
+    — beer never fires on the last shell."""
+    state = make_state(
+        (Shell.BLANK,),
         unknown_live=0,
         unknown_blank=0,
         items=dealer_items(beer=1),
@@ -475,6 +652,52 @@ def test_adrenaline_does_not_want_item_already_held():
 
 
 # ---------------------------------------------------------------------------
+# Beer resets the Dealer's knowledge on eject (correctness-patch item 5).
+# ---------------------------------------------------------------------------
+
+
+def test_beer_eject_drops_the_dealers_stale_slot0_knowledge():
+    """Item 5: in endless, the Dealer's beer sets `dealerKnowsShell = false`
+    after ejecting, because the *new* chambered shell is a different one.
+
+    Verifies we already get this for free by construction, per
+    `actions.py::_renumber_dealer_knows` (`frozenset(i - 1 for i in
+    dealer_knows if i > 0)`) — index 0 (the ejected slot) is unconditionally
+    dropped, never carried forward as index -1 or reinterpreted. This is a
+    regression test, not a fix: it would already pass before this patch, and
+    is added here because item 5 asked us to confirm it rather than add a
+    redundant config key.
+
+    L1 (known, dealer_knows={0}) then B?L? (ambiguous, 1 live + 1 blank in
+    the pool, unresolved for anyone) at slots 1-2. After beer ejects slot 0
+    (revealing LIVE, as it always does), `dealer_knows` must renumber to the
+    empty set — NOT `{-1}` and NOT stay `{0}` pointing at the new (different)
+    chambered shell — so the Dealer's view of the new slot 0 is exactly as
+    ambiguous as ours: p_live == 0.5, not resolved.
+    """
+    from buckshotcalc.engine.actions import apply
+
+    chamber = ChamberState.create((Shell.LIVE, None, None), 1, 1)
+    state = GameState.create(
+        chamber,
+        (3, 3),
+        3,
+        Player.PLAYER,
+        items=(ItemCounts.of(beer=1), ItemCounts.empty()),
+        dealer_knows=frozenset({0}),
+    )
+    outcomes = apply(state, Action(ActionKind.USE, Item.BEER), RULES)
+    assert len(outcomes) == 1  # slot 0 was already resolved: deterministic pop
+    weight, result = outcomes[0]
+    assert weight == pytest.approx(1.0)
+
+    assert result.dealer_knows == frozenset()
+    view = dealer_view(result, RULES)
+    assert view.slots[0] is None
+    assert view.p_live() == pytest.approx(0.5)
+
+
+# ---------------------------------------------------------------------------
 # Lazy branching — hand-computed.
 # ---------------------------------------------------------------------------
 
@@ -554,12 +777,29 @@ def _rules_with_priority(tmp_path: Path, priority: list[str]):
     return load_rules(path)
 
 
+def _rules_with_mode(tmp_path: Path, mode: str) -> Rules:
+    """Load a copy of the real `rules.toml` with `[mode].mode` overridden.
+
+    Used only to prove the campaign path differs (correctness-patch item 1)
+    — v1 ships `double_or_nothing`, and this must stay unconditionally what
+    it is today; only the *conditionality* is new.
+    """
+    with REAL_RULES_PATH.open("rb") as f:
+        data = tomllib.load(f)
+    data["mode"]["mode"] = mode
+    path = tmp_path / "rules.toml"
+    path.write_text(_dump_toml(data))
+    return load_rules(path)
+
+
 def test_priority_order_is_config_driven(tmp_path: Path):
-    # Both handcuffs and cigarettes conditions fire.
+    # Both handcuffs and cigarettes conditions fire. Two shells remaining so
+    # the handcuffs size guard (item 2 of the correctness patch) does not
+    # itself suppress handcuffs and collapse this into a single-choice test.
     state = make_state(
-        (None,),
+        (None, None),
         unknown_live=1,
-        unknown_blank=0,
+        unknown_blank=1,
         hp=(3, 2),
         max_hp=3,
         items=dealer_items(handcuffs=1, cigarettes=1),
@@ -723,3 +963,131 @@ def test_full_rack_terminates_in_a_shot():
             # happen while the chamber still holds shells.
             return
     pytest.fail("dealer did not terminate in a shot within 40 steps")
+
+
+# ---------------------------------------------------------------------------
+# The Dealer's own information items (Glass, Phone) — docs/dealer-knowledge.md
+# step 1. Regression for the shipped-since-M3 bug: the Dealer's own reveal
+# must never resolve `state.chamber` (our belief), only `dealer_knows`.
+# ---------------------------------------------------------------------------
+
+
+def test_dealer_own_glass_marks_dealer_knows_and_leaves_our_chamber_untouched():
+    """3-shell 2L/1B (the priced position from the bug report): before the
+    fix, `apply()`'s `_use_magnifying_glass` resolved slot 0 for us and
+    `deduce()` then collapsed the whole chamber via count-closure, while
+    `dealer_knows` came back empty. Both must be false after the fix."""
+    state = make_state(
+        (None, None, None),
+        unknown_live=2,
+        unknown_blank=1,
+        items=dealer_items(magnifying_glass=1),
+    )
+    branches = dealer_step(state, RULES)
+    assert sum(w for w, _, _ in branches) == pytest.approx(1.0)
+    for _weight, actions, successor in branches:
+        assert actions == (Action(ActionKind.USE, Item.MAGNIFYING_GLASS),)
+        assert 0 in successor.dealer_knows
+        assert successor.chamber.slots == state.chamber.slots
+        assert successor.chamber.unknown_live == state.chamber.unknown_live
+        assert successor.chamber.unknown_blank == state.chamber.unknown_blank
+
+
+def test_dealer_own_phone_marks_dealer_knows_and_leaves_our_chamber_untouched():
+    """Same regression, for the Burner Phone (`size > 2`, so at least 3
+    shells). Also the branch-weight-sums-to-1.0 requirement from the brief —
+    trivially one branch here because docs/dealer-knowledge.md forbids
+    branching over the phone's unobserved index draw at acquisition time
+    (see `dealer.dealer_phone_target`)."""
+    state = make_state(
+        (None, None, None, None),
+        unknown_live=2,
+        unknown_blank=2,
+        items=dealer_items(burner_phone=1),
+    )
+    branches = dealer_step(state, RULES)
+    assert sum(w for w, _, _ in branches) == pytest.approx(1.0)
+    for _weight, actions, successor in branches:
+        assert actions == (Action(ActionKind.USE, Item.BURNER_PHONE),)
+        assert successor.dealer_knows - state.dealer_knows != frozenset()
+        assert successor.chamber.slots == state.chamber.slots
+        assert successor.chamber.unknown_live == state.chamber.unknown_live
+        assert successor.chamber.unknown_blank == state.chamber.unknown_blank
+
+
+def test_dealer_own_glass_charges_item_count_and_turn_cap():
+    """The bookkeeping the brief requires stay identical to before: the item
+    leaves the Dealer's rack and the per-turn item-use counter advances,
+    exactly as `actions._apply_use` would have charged it."""
+    state = make_state(
+        (None, None, None),
+        unknown_live=2,
+        unknown_blank=1,
+        items=dealer_items(magnifying_glass=1),
+    )
+    _, _, successor = dealer_step(state, RULES)[0]
+    assert successor.items_of(Player.DEALER)[Item.MAGNIFYING_GLASS] == 0
+    assert successor.items_used_this_turn == state.items_used_this_turn + 1
+    # retains_turn=True in shipped rules.toml: the Dealer keeps acting.
+    assert successor.turn is Player.DEALER
+
+
+def test_player_own_glass_still_resolves_our_chamber():
+    """The fix must not overreach: the player's own Glass/Phone use is
+    untouched, and still routes through `actions.apply`, which resolves our
+    chamber exactly as before."""
+    from buckshotcalc.engine.actions import apply
+
+    state = make_state(
+        (None, None, None),
+        unknown_live=2,
+        unknown_blank=1,
+        turn=Player.PLAYER,
+        items=with_player_items({}, {"magnifying_glass": 1}),
+    )
+    outcomes = apply(state, Action(ActionKind.USE, Item.MAGNIFYING_GLASS), RULES)
+    assert sum(w for w, _ in outcomes) == pytest.approx(1.0)
+    for _weight, successor in outcomes:
+        assert successor.chamber.slots[0] is not None
+        assert successor.dealer_knows == state.dealer_knows
+
+
+def test_player_own_phone_still_resolves_our_chamber():
+    from buckshotcalc.engine.actions import apply
+
+    state = make_state(
+        (None, None, None, None),
+        unknown_live=2,
+        unknown_blank=2,
+        turn=Player.PLAYER,
+        items=with_player_items({}, {"burner_phone": 1}),
+    )
+    outcomes = apply(state, Action(ActionKind.USE, Item.BURNER_PHONE), RULES)
+    assert sum(w for w, _ in outcomes) == pytest.approx(1.0)
+    assert any(
+        any(s is not None for s in successor.chamber.slots[1:]) for _w, successor in outcomes
+    )
+    for _weight, successor in outcomes:
+        assert successor.dealer_knows == state.dealer_knows
+
+
+@pytest.mark.parametrize(
+    ("name", "n_live", "n_blank", "expected"),
+    [
+        ("3 shells 1L/2B", 1, 2, 4.0 / 9.0),
+        ("4 shells 2L/2B", 2, 2, 1.0 / 3.0),
+        ("2 shells 1L/1B", 1, 1, 1.0 / 3.0),
+    ],
+)
+def test_corrected_win_probability_dealer_holds_glass(name, n_live, n_blank, expected):
+    """Exact values from the bug report's priced table, hp=(2,2), max_hp=3,
+    computed against the closed-form health-ratio reload stand-in so this
+    test never triggers a full reload-table build (`sim.tables.build_solver`,
+    per the M8 test convention)."""
+    rules = default_rules()
+    solver = build_solver(rules)
+    slots = (None,) * (n_live + n_blank)
+    chamber = ChamberState.create(slots, n_live, n_blank)
+    items = (ItemCounts.empty(), ItemCounts.of(magnifying_glass=1))
+    state = GameState.create(chamber, (2, 2), 3, Player.DEALER, items=items)
+    assert solver.value(state) == pytest.approx(expected, abs=1e-9)
