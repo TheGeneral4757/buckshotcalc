@@ -1,6 +1,6 @@
 """Monte Carlo validation harness (SPEC.md §12.1, M5).
 
-Pure stdlib, like `buckshotcalc.engine` (CLAUDE.md non-negotiable #3). This
+Pure stdlib, like `buckshotcalc.engine` (SPEC.md §0.1 (3)). This
 module answers a single question the solver never checks itself: does the
 number `Solver.value()`/`Solver.evaluate()` reports actually match what
 happens when the position is played out many times?
@@ -26,9 +26,11 @@ import argparse
 import math
 import random
 import statistics
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import IntEnum
+from pathlib import Path
 
 from buckshotcalc.engine.actions import apply
 from buckshotcalc.engine.dealer import dealer_step
@@ -191,7 +193,7 @@ def _sample_shell_config(rules: Rules, rng: random.Random) -> tuple[int, int]:
     §3.1 step 3, read directly from `rules.shells` rather than any literal.
     Raises `NotImplementedError` if the rules file asks for a split algorithm
     this harness (like `solver.py`'s `_shell_configs`) has no implementation
-    for, rather than silently guessing one (CLAUDE.md non-negotiable #2).
+    for, rather than silently guessing one (SPEC.md §0.1 (2)).
     """
     shells = rules.shells
     if not shells.even_total_splits_equally or not shells.odd_total_differs_by_one:
@@ -468,7 +470,13 @@ def random_position(rules: Rules, mode: GameMode, rng: random.Random) -> GameSta
 
 
 def validate(
-    rules: Rules, mode: GameMode, *, positions: int, trials: int, seed: int
+    rules: Rules,
+    mode: GameMode,
+    *,
+    positions: int,
+    trials: int,
+    seed: int,
+    progress: Callable[[int, int, float], None] | None = None,
 ) -> tuple[Discrepancy, ...]:
     """`positions` random positions, each cross-checked at `trials` rollouts.
 
@@ -487,10 +495,18 @@ def validate(
     miss exactly those positions). `sorted_by_error` gives the complementary
     ordering for the milestone report, which the M5 brief asks be reported
     alongside this one.
+
+    `progress`, if given, is called after each position with
+    `(positions_done, positions_total, elapsed_s)`. This is a long run at
+    §12.1's mandated scale — 100 positions x 100k trials — and a harness that
+    goes silent for hours cannot be told apart from one that has hung. Like
+    the reload build's `ReloadProgress`, this reports facts only; the
+    estimate is the caller's to make and print.
     """
     rng = random.Random(seed)
     solver = Solver(rules, mode)
     out: list[Discrepancy] = []
+    started = time.perf_counter()
     for _ in range(positions):
         state = random_position(rules, mode, rng)
         predicted = solver.value(state)
@@ -504,6 +520,8 @@ def validate(
                 stderr=result.stderr,
             )
         )
+        if progress is not None:
+            progress(len(out), positions, time.perf_counter() - started)
     return tuple(sorted(out, key=lambda d: d.sigma, reverse=True))
 
 
@@ -838,7 +856,7 @@ def measure_reload_flag_sensitivity(
 
 
 # ---------------------------------------------------------------------------
-# main() — the only place this module prints (CLAUDE.md: "No print in engine
+# main() — the only place this module prints (SPEC.md §0.1: "No print in engine
 # or sim library code. Harnesses get a main()").
 # ---------------------------------------------------------------------------
 
@@ -846,15 +864,19 @@ def measure_reload_flag_sensitivity(
 def main() -> None:
     """CLI entry point: run `validate` against the real `rules.toml` and report.
 
-    WARNING (flagged, not silently worked around, per the M5 brief): at the
-    shipped `rules.toml` defaults, `Solver.reload_value`'s first call
-    triggers a fixed-point sweep measured at roughly 19 minutes with a
-    ~870k-entry search memo for a single table key. This function will block
-    on that the first time `validate` calls `solver.value()`. Reduce
-    `--positions`/`--trials`, or point `--rules` at a smaller test fixture,
-    to get a fast run; the shipped defaults are not something this harness
-    changes on its own (that tuning tradeoff is explicitly not this
-    milestone's call to make).
+    The first call to `Solver.reload_value` builds the §7.4 fixed-point
+    table, which is the expensive part of any run. Since M8.5 that sweep is
+    parallel across table keys (SPEC.md §7.7 item 1) and its result is
+    cached to disk keyed by the rules fingerprint, so it is paid once per
+    `rules.toml` rather than once per run — but the *first* run against a
+    given rules file still blocks on it. Build it deliberately first (see
+    `sim/reload_bench.py`) if you would rather not discover that inside a
+    long validation run.
+
+    Note that any edit to `rules.toml` changes the fingerprint and therefore
+    invalidates the cache *and* re-rolls the table's item-draw sample; see
+    `docs/decisions-pending.md` item 1 for why that matters to §12.1's
+    ±0.01 budget.
     """
     from buckshotcalc.engine.rules import default_rules, load_rules
 
@@ -869,21 +891,49 @@ def main() -> None:
     parser.add_argument("--top", type=int, default=10, help="how many worst positions to print")
     args = parser.parse_args()
 
-    rules = load_rules(args.rules) if args.rules else default_rules()
+    # `Path`, not the raw string: `load_rules` takes a `Path` and calls
+    # `.open()`/`.read_bytes()` on it, so passing argparse's `str` raised
+    # `AttributeError` — `--rules` had never worked.
+    rules = load_rules(Path(args.rules)) if args.rules else default_rules()
     mode = GameMode.BASE if args.mode == "base" else GameMode.DOUBLE_OR_NOTHING
 
     print(
         f"validate: positions={args.positions} trials={args.trials} "
         f"seed={args.seed} mode={mode.name} rules={args.rules or '(default)'}"
     )
-    print(
-        "WARNING: at shipped rules.toml defaults the reload fixed-point sweep "
-        "costs roughly 19 minutes and ~870k memo entries per table key "
-        "(SPEC.md §7.4). This run blocks on that the first time it is needed."
-    )
+    if not Solver(rules, mode).has_cached_reload_table():
+        print(
+            "NOTE: no cached reload table for this rules fingerprint. The "
+            "§7.4 fixed point will be built first (parallel across table "
+            "keys since M8.5) and cached to disk; this run blocks until it "
+            "finishes. Subsequent runs against the same rules.toml reuse it."
+        )
+
+    from buckshotcalc.sim.reload_bench import _fmt_duration
+
+    last = [0.0]
+
+    def _progress(done: int, total: int, elapsed: float) -> None:
+        # Throttled to ~15s, like the reload build's printer. Positions cost
+        # roughly the same, so elapsed-per-position extrapolates honestly —
+        # there is no convergence rate to estimate here.
+        if elapsed - last[0] < 15.0 and done != total:
+            return
+        last[0] = elapsed
+        remaining = (total - done) * (elapsed / max(1, done))
+        print(
+            f"  {done}/{total} positions, {_fmt_duration(elapsed)} in, "
+            f"ETA ~{_fmt_duration(remaining)}",
+            flush=True,
+        )
 
     discrepancies = validate(
-        rules, mode, positions=args.positions, trials=args.trials, seed=args.seed
+        rules,
+        mode,
+        positions=args.positions,
+        trials=args.trials,
+        seed=args.seed,
+        progress=_progress,
     )
     by_error = sorted_by_error(discrepancies)
 

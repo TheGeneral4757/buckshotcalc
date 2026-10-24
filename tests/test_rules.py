@@ -270,6 +270,36 @@ def test_solver_missing_reload_max_iterations_raises(tmp_path: Path):
         load_rules(path)
 
 
+def test_solver_missing_reload_workers_raises(tmp_path: Path):
+    data = _load_real_dict()
+    del data["solver"]["reload_workers"]
+    path = _write_toml(tmp_path, data)
+    with pytest.raises(RulesError, match="reload_workers"):
+        load_rules(path)
+
+
+def test_solver_reload_workers_accepts_auto_serial_and_explicit(tmp_path: Path):
+    """`-1` is the auto sentinel, `0`/`1` are serial, `n` is n workers (SPEC.md §7.7 item 1).
+
+    The sentinel exists because TOML has no null and a literal core count in
+    a committed `rules.toml` would be a machine-specific constant (SPEC.md §0.1
+    non-negotiable #2). Only values below `-1` are meaningless.
+    """
+    for value in (-1, 0, 1, 8):
+        data = _load_real_dict()
+        data["solver"]["reload_workers"] = value
+        rules = load_rules(_write_toml(tmp_path, data))
+        assert rules.solver.reload_workers == value
+
+
+def test_solver_reload_workers_below_sentinel_raises(tmp_path: Path):
+    data = _load_real_dict()
+    data["solver"]["reload_workers"] = -2
+    path = _write_toml(tmp_path, data)
+    with pytest.raises(RulesError, match="reload_workers"):
+        load_rules(path)
+
+
 def test_solver_unknown_key_raises(tmp_path: Path):
     data = _load_real_dict()
     data["solver"]["some_typo_key"] = 1

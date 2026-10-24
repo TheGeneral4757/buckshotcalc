@@ -939,3 +939,44 @@ def test_burner_phone_min_shells_denies_a_same_turn_heal(tmp_path):
 
     solver = _stub_solver(rules, GameMode.DOUBLE_OR_NOTHING)
     assert solver.value(state) == pytest.approx(0.6)
+
+
+# ---------------------------------------------------------------------------
+# SPEC.md §7.7 item 1 — the parallel sweep's correctness claim.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.slow
+def test_reload_table_parallel_matches_serial(tmp_path):
+    """The parallel sweep is a cost optimization and nothing else (SPEC.md §7.7 item 1).
+
+    Jacobi iteration reads a frozen snapshot of the previous sweep's `V`, so
+    no key's result within a sweep feeds another's and the `for key in keys`
+    loop is a safe parallel unit. That argument is the *whole* justification
+    for `_reload_sweeps_parallel`, and `_compute_reload_table`'s docstring
+    cites this test by name as its proof — so the table built across worker
+    processes must be bit-for-bit identical to the serial one, not merely
+    close. `==` on the floats, deliberately: `pytest.approx` here would pass
+    on a table that had genuinely drifted.
+
+    Runs against `SMALL_OVERRIDES` (29 keys, small chambers) because the
+    property is structural — it does not depend on the table being large.
+    """
+    rules = _custom_rules(tmp_path, SMALL_OVERRIDES)
+
+    serial = Solver(rules, GameMode.BASE)
+    serial._reload_workers = lambda: 0  # type: ignore[method-assign]
+    serial._ensure_reload_table()
+
+    parallel = Solver(rules, GameMode.BASE)
+    parallel._reload_workers = lambda: 4  # type: ignore[method-assign]
+    parallel._ensure_reload_table()
+
+    assert serial._reload_table is not None
+    assert parallel._reload_table is not None
+    assert serial._reload_table.keys() == parallel._reload_table.keys()
+    for key in serial._reload_table:
+        assert serial._reload_table[key] == parallel._reload_table[key], (
+            f"reload table entry {key} differs between the serial and parallel "
+            "sweeps: the keys within a sweep are not independent after all"
+        )

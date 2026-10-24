@@ -243,6 +243,7 @@ class SolverConfig:
     redraw_budget_ms: int
     reload_item_draw_samples: int
     reload_max_iterations: int
+    reload_workers: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -773,6 +774,7 @@ def _load_solver(table: dict) -> SolverConfig:
         "redraw_budget_ms",
         "reload_item_draw_samples",
         "reload_max_iterations",
+        "reload_workers",
     }
     _require_keys(table, expected, path)
     max_items_per_turn = _get(table, "max_items_per_turn", int, path)
@@ -788,6 +790,15 @@ def _load_solver(table: dict) -> SolverConfig:
         raise RulesError(
             f"{path}.reload_max_iterations: must be >= 1, got {reload_max_iterations}"
         )
+    # -1 is the "auto" sentinel, not a count: TOML has no null, and a literal
+    # worker count in rules.toml would be a machine-specific constant baked
+    # into a shared config (SPEC.md §0.1 (2)). 0 and 1 both mean
+    # serial, per SPEC.md §7.7 item 1's contract.
+    reload_workers = _get(table, "reload_workers", int, path)
+    if reload_workers < -1:
+        raise RulesError(
+            f"{path}.reload_workers: must be >= -1 (-1 = auto), got {reload_workers}"
+        )
     return SolverConfig(
         max_items_per_turn=max_items_per_turn,
         reload_fixedpoint_tolerance=_get(table, "reload_fixedpoint_tolerance", float, path),
@@ -795,6 +806,7 @@ def _load_solver(table: dict) -> SolverConfig:
         redraw_budget_ms=_get(table, "redraw_budget_ms", int, path),
         reload_item_draw_samples=reload_item_draw_samples,
         reload_max_iterations=reload_max_iterations,
+        reload_workers=reload_workers,
     )
 
 

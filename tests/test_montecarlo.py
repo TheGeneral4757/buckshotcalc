@@ -400,10 +400,28 @@ def test_reload_carryover_bias_is_positive_and_not_explained_by_table_error(seed
       more than the health-keyed table can see.
 
     Three seeds, because a single seed would not distinguish a real effect
-    from a lucky draw of positions, and the position-to-position spread here
-    is an order of magnitude above the rollout noise.
+    from a lucky draw of *positions*, and the position-to-position spread
+    here is an order of magnitude above the rollout noise.
+
+    The seeds do **not**, however, give three independent samples of the
+    control arm, and reading them that way is a trap this test fell into
+    once already. `seed` selects positions and drives the rollouts; the
+    reload table's item-draw sample is seeded from `rules.fingerprint` alone
+    (`Solver._draw_samples`), so all three seeds share one table and one
+    realization of its error. That error is a fixed offset per rules file,
+    not noise that averages away — and it is therefore re-rolled by *any*
+    edit to `rules.toml`, however unrelated.
+
+    Hence the sample-count override below. At `SMALL_OVERRIDES`' own value
+    of 4 the control's spread across fingerprints is wider than the 0.03
+    threshold asserted here (measured: -0.0344, +0.0276, -0.0145, +0.0013,
+    +0.0079 at 4/8/16/32/64 samples), so the assertion passed or failed on
+    the hash of the rules file rather than on anything about the solver. 32
+    is the smallest value measured to clear it with real margin. If this
+    test fails after an unrelated `rules.toml` change, suspect this before
+    suspecting the engine.
     """
-    rules = _custom_rules(_tmp(), SMALL_OVERRIDES)
+    rules = _custom_rules(_tmp(), {**SMALL_OVERRIDES, "solver.reload_item_draw_samples": 32})
     result = measure_reload_carryover_bias(
         rules, GameMode.BASE, positions=15, trials_per_position=500, seed=seed
     )
