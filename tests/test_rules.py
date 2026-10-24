@@ -215,11 +215,14 @@ def test_turns_round_solver_fields_match_file():
     assert rules.round_.player_moves_first_after_reload is True
     assert rules.round_.cuffs_clear_on_reload is True
     assert rules.solver.max_items_per_turn == 6
-    assert rules.solver.reload_fixedpoint_tolerance == 1e-6
+    # 1e-3, not 1e-6: set against the table's own +/-0.0067 sampling error
+    # rather than below it (docs/decisions-pending.md item 11).
+    assert rules.solver.reload_fixedpoint_tolerance == 1e-3
     assert rules.solver.reload_table_cache is True
     assert rules.solver.redraw_budget_ms == 16
     assert rules.solver.reload_item_draw_samples == 64
     assert rules.solver.reload_max_iterations == 64
+    assert rules.solver.reload_workers == -1
 
 
 # ---------------------------------------------------------------------------

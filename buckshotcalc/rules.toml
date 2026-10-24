@@ -263,7 +263,12 @@ cuffs_clear_on_reload = true           # VERIFIED - SPEC.md 15.12. Observed:
 [solver]
 max_items_per_turn = 6                 # ASSUMED - guards the adrenaline chain.
                                        # When this cap binds the UI MUST warn.
-reload_fixedpoint_tolerance = 1e-6
+# Stop the sweep when the largest entry change falls below this. Set against
+# the table's own sampling error (+/-0.0067 at 64 draws), not below it: 1e-3
+# leaves the iteration's contribution ~13x under the noise that dominates the
+# result either way, and reaches it in 7 sweeps instead of 12. See
+# docs/decisions-pending.md item 11 for the measured residual trace.
+reload_fixedpoint_tolerance = 1e-3
 reload_table_cache = true
 redraw_budget_ms = 16
 
