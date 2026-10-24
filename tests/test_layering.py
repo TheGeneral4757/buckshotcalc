@@ -1,4 +1,4 @@
-"""The stdlib boundary, enforced (CLAUDE.md non-negotiable 3).
+"""The stdlib boundary, enforced (SPEC.md §0.1 (3)).
 
 `buckshotcalc/engine/` and `buckshotcalc/sim/` must import only the standard
 library, so the solver stays importable and testable headless. Third-party
@@ -61,7 +61,7 @@ def test_module_imports_only_stdlib(path: Path) -> None:
     offenders = sorted(_imported_roots(path) - allowed)
     assert not offenders, (
         f"{path.relative_to(PACKAGE_ROOT.parent)} imports non-stdlib "
-        f"{offenders} — CLAUDE.md reserves third-party deps for "
+        f"{offenders} — SPEC.md §0.1 (3) reserves third-party deps for "
         "buckshotcalc/tui/ (and not tui/session.py or tui/analysis.py, which "
         "are stdlib by design)."
     )
@@ -80,4 +80,51 @@ def test_the_guard_would_actually_catch_a_violation() -> None:
     assert "rich" in offenders, (
         "panels.py imports rich; if this does not register, the boundary "
         "check above is not actually checking anything"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Packaging: rules.toml ships with the wheel (SPEC.md §11) without
+# shadowing the source tree in an editable install.
+# ---------------------------------------------------------------------------
+
+
+def test_rules_toml_lives_inside_the_package():
+    """`packages = ["buckshotcalc"]` is what ships it — so it has to be in there.
+
+    SPEC.md §11 and SPEC.md §0.1 both require `rules.toml` to be packaged with
+    the wheel, and `engine/rules.py` resolves it relative to the package.
+    Both hold for free while the file sits inside the package directory.
+    """
+    root = Path(__file__).resolve().parent.parent
+    assert (root / "buckshotcalc" / "rules.toml").is_file()
+
+
+def test_pyproject_does_not_force_include_rules_toml():
+    """A `force-include` of `rules.toml` breaks editable installs (regression guard).
+
+    Because the file is already inside the package, force-including it added
+    nothing to the wheel — verified by diffing the built wheel's contents
+    before and after removal: no files lost. What it *did* do was make an
+    editable install materialize a real `site-packages/buckshotcalc/`
+    directory containing only `rules.toml` and no `__init__.py`. That
+    directory shadows the source tree for any process whose `sys.path[0]` is
+    not the repo root, so `import buckshotcalc.sim` failed outright when
+    running a harness from anywhere else — which is exactly how
+    `sim/reload_bench.py` and `sim/montecarlo.py` are meant to be run.
+
+    `pytest` from the repo root never saw it, which is why this survived
+    eight milestones undetected.
+    """
+    import tomllib
+
+    root = Path(__file__).resolve().parent.parent
+    with (root / "pyproject.toml").open("rb") as fh:
+        data = tomllib.load(fh)
+    wheel = data.get("tool", {}).get("hatch", {}).get("build", {}).get("targets", {}).get(
+        "wheel", {}
+    )
+    assert "force-include" not in wheel, (
+        "a wheel force-include re-creates the site-packages shadow directory "
+        "that breaks `import buckshotcalc.sim` outside the repo root"
     )

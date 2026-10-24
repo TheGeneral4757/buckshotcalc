@@ -1,6 +1,6 @@
 """Tests for buckshotcalc.sim.tables (SPEC.md §14, M8 acceptance).
 
-Backbone is a hand-computed exact value (CLAUDE.md: "a test that only
+Backbone is a hand-computed exact value (SPEC.md §0.1: "a test that only
 asserts 'runs without raising' is not a test"). See
 `test_hand_computed_handcuffs_hp2_1l1b`'s docstring for the full by-hand
 derivation, worked independently of the solver against the transition

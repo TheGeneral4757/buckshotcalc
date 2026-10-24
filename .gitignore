@@ -15,3 +15,11 @@ sessions/*.jsonl
 
 temp/
 .venv/
+
+# local-only: not published with the public repo
+.claude/
+CLAUDE.md
+
+# generated cheat sheets (sim/tables.py output), not source
+docs/item-value-tables.txt
+docs/item-value-tables.md

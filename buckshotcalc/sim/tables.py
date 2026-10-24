@@ -1,6 +1,6 @@
 """Item-value reference table generation (SPEC.md §11, §14 M8).
 
-Pure stdlib (CLAUDE.md #3). This module answers a narrower question than the
+Pure stdlib (SPEC.md §0.1 #3). This module answers a narrower question than the
 solver itself: not "what should I do right now", but "roughly what is each
 item worth, in the kinds of positions that come up early in a round" — a
 static cheat sheet an operator can read once and internalise, rather than a
@@ -9,7 +9,7 @@ per-position query.
 SPEC.md §14 says only "item-value tables. Generated cheat sheet for common
 positions" and defines "common" nowhere. This module does not invent a
 definition silently, and it does not pad the sheet to look comprehensive
-(CLAUDE.md's M8 brief). It covers exactly this family, defined by a rule
+(the M8 brief). It covers exactly this family, defined by a rule
 rather than by example:
 
     A *fresh, unresolved load* (no chamber slot resolved) at *full health for
@@ -350,7 +350,7 @@ def render_markdown(summaries: tuple[PositionSummary, ...], rules: Rules) -> str
 
 
 # ---------------------------------------------------------------------------
-# main() — the only place this module prints or writes a file (CLAUDE.md:
+# main() — the only place this module prints or writes a file (SPEC.md §0.1:
 # "No print in engine or sim library code. Harnesses get a main()").
 # ---------------------------------------------------------------------------
 

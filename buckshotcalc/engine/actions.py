@@ -328,7 +328,7 @@ def _apply_use(
 
     # SPEC.md §6.1 states every item use retains the turn, and `rules.toml`
     # carries that per item as `retains_turn`. Read it rather than hardcode it
-    # (CLAUDE.md non-negotiable #2): the engine must still be correct if the
+    # (SPEC.md §0.1 (2)): the engine must still be correct if the
     # file is corrected. Charge the counter first, so an item configured to end
     # the turn resets it afterwards rather than carrying a stale charge over.
     retains_turn = rules.item_semantics.for_item(item).retains_turn

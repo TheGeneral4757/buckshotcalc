@@ -1,5 +1,5 @@
 # BuckshotCalc — Game Rules Configuration
-# Gamble Limited Ltd — Internal. Confidential.
+# BuckshotCalc — authoritative game constants. MIT licensed; see LICENSE.
 #
 # AUTHORITATIVE SOURCE OF TRUTH for all game-dependent values.
 # The solver's output is only ever as correct as this file.
