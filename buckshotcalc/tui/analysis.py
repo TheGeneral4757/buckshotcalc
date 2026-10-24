@@ -1,6 +1,6 @@
 """Presentation-neutral derivation of what SPEC.md §8 displays.
 
-Pure stdlib (CLAUDE.md, M7 brief) — turns a `SearchResult` and a `GameState`
+Pure stdlib (SPEC.md §0.1, M7 brief) — turns a `SearchResult` and a `GameState`
 into small, render-ready data. `panels.py` (textual/rich) consumes these
 types; nothing here formats a colour or draws a box.
 """
@@ -133,18 +133,67 @@ def chamber_summary(state: GameState) -> ChamberSummary:
 
 
 # ---------------------------------------------------------------------------
-# Item letter map — operator decision: a fixed letter per item, in addition
-# to the numbered "[1-N]" slot, so muscle memory doesn't move as inventory
-# changes. Derived from each item's own `config_name` (engine-owned, not a
-# `rules.toml` value), never a hardcoded per-item dict, and built once from
-# the full `Item` enum so the mapping is stable across the whole session
-# regardless of what is currently held.
+# Plain names — the words the operator uses out loud, not the config keys.
+# Lives here rather than in `panels.py` so the log narration in `session.py`
+# (stdlib) can say "a saw" too, and so the two can never drift apart.
 # ---------------------------------------------------------------------------
 
-#: Keys SPEC.md §9 and the M7 operator brief already assign elsewhere.
-#: `y`/`n` are this build's documented extension for the Expired Medicine
-#: outcome prompt (see `session.record_expired_medicine`, SPEC.md §15.15).
-RESERVED_KEYS: frozenset[str] = frozenset("sdlbunreaqgpy")
+#: `Item.config_name` -> the word shown on screen. A `config_name` absent from
+#: this table falls back to itself with underscores spaced out, so a new item
+#: is readable before anyone edits this.
+ITEM_DISPLAY_NAMES: dict[str, str] = {
+    "cigarettes": "cigarettes",
+    "handcuffs": "handcuffs",
+    "beer": "beer",
+    "handsaw": "saw",
+    "magnifying_glass": "magnifier",
+    "adrenaline": "adrenaline",
+    "expired_medicine": "medicine",
+    "burner_phone": "phone",
+    "inverter": "inverter",
+    "remote": "remote",
+}
+
+
+def item_display_name(item: Item) -> str:
+    """`magnifying_glass` -> `magnifier`."""
+    return ITEM_DISPLAY_NAMES.get(item.config_name, item.config_name.replace("_", " "))
+
+
+# ---------------------------------------------------------------------------
+# Item letter map — operator decision (2026-09-05 redesign): items own every
+# plain letter key. Nothing else on the dashboard binds a bare letter, so each
+# item can keep the letter an operator would guess (`b` beer, `s` saw, `p`
+# phone) instead of whatever survived a reserved-key sweep. Shots moved to the
+# arrow keys and the admin commands moved to ctrl-chords precisely so this
+# table could be mnemonic — see `app.BuckshotApp.on_key`.
+#
+# Derived from each item's own `config_name` (engine-owned, not a `rules.toml`
+# value) with a preferred-initial table in front of it, never a hardcoded
+# per-item dict of the whole enum: an item added to `Item` still gets a stable
+# letter without editing anything here.
+# ---------------------------------------------------------------------------
+
+#: Bare letters bound to something other than an item. Empty by design: the
+#: redesign moved every non-item binding onto arrows, `space`, `-` and
+#: ctrl-chords so this set could stay empty and the mnemonics could win.
+RESERVED_KEYS: frozenset[str] = frozenset()
+
+#: First choice of letter per `Item.config_name`. A `config_name` absent from
+#: this table (a future item) falls through to its own letters, exactly as
+#: before. Every entry here is just the letter a person would reach for.
+PREFERRED_KEYS: dict[str, str] = {
+    "cigarettes": "c",
+    "handcuffs": "h",
+    "beer": "b",
+    "handsaw": "s",
+    "magnifying_glass": "m",
+    "adrenaline": "a",
+    "expired_medicine": "x",
+    "burner_phone": "p",
+    "inverter": "i",
+    "remote": "r",
+}
 
 _ALPHABET = "abcdefghijklmnopqrstuvwxyz"
 
@@ -152,19 +201,22 @@ _ALPHABET = "abcdefghijklmnopqrstuvwxyz"
 def build_item_key_map(items: tuple[Item, ...] = tuple(Item)) -> dict[Item, str]:
     """A stable `Item -> single letter` map, dodging `RESERVED_KEYS`.
 
-    Deterministic: iterates `items` in order (defaulting to full `Item` enum
-    order), and for each tries the letters of its own `config_name` in
-    order, falling back to the first unused letter of the alphabet. No two
-    items ever share a letter.
+    Deterministic, and tried in three passes per item: its `PREFERRED_KEYS`
+    entry, then the letters of its own `config_name` in order, then the first
+    unused letter of the alphabet. No two items ever share a letter.
     """
     taken: set[str] = set()
     out: dict[Item, str] = {}
     for item in items:
         letter = None
-        for ch in item.config_name:
-            if ch.isalpha() and ch not in RESERVED_KEYS and ch not in taken:
-                letter = ch
-                break
+        preferred = PREFERRED_KEYS.get(item.config_name)
+        if preferred is not None and preferred not in RESERVED_KEYS and preferred not in taken:
+            letter = preferred
+        if letter is None:
+            for ch in item.config_name:
+                if ch.isalpha() and ch not in RESERVED_KEYS and ch not in taken:
+                    letter = ch
+                    break
         if letter is None:
             for ch in _ALPHABET:
                 if ch not in RESERVED_KEYS and ch not in taken:

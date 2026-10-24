@@ -1,6 +1,6 @@
 """Session: the undo/edit/event/log model behind the TUI (SPEC.md §9).
 
-Pure stdlib — this module must **never** import `textual` or `rich` (CLAUDE.md,
+Pure stdlib — this module must **never** import `textual` or `rich` (SPEC.md §0.1,
 M7 brief). It owns the live `GameState`, the loaded `Rules`, the `GameMode`,
 an unbounded history stack, and the plain-language event log the operator
 asked for (rendered in the right rail's LOG panel — the log is presentation
@@ -25,6 +25,7 @@ from collections.abc import Callable
 from dataclasses import replace
 
 from buckshotcalc.engine.actions import Action, ActionKind, apply
+from buckshotcalc.engine.dealer import dealer_phone_target
 from buckshotcalc.engine.rules import Rules
 from buckshotcalc.engine.state import (
     ChamberState,
@@ -35,8 +36,18 @@ from buckshotcalc.engine.state import (
     Player,
     Shell,
 )
+from buckshotcalc.tui.analysis import item_display_name
 
 Outcome = tuple[float, GameState]
+
+#: Why the chamber stopped being trustworthy — see `Session.record_inverter`
+#: and SPEC.md §15.16(b). A single string constant, not a free-form message,
+#: so the TUI can render one reason and the tests can assert on it.
+DEGRADED_INVERTER = (
+    "INVERTER on an unresolved shell: our belief is a mixture over both "
+    "branches and a chamber can hold only one. P(win) suppressed until the "
+    "shell is observed."
+)
 
 
 class SessionError(Exception):
@@ -73,7 +84,7 @@ class InvariantViolation(SessionError):
 
 # ---------------------------------------------------------------------------
 # Outcome selection — matching an *observed* event to the engine's chance-node
-# branches, without reimplementing any transition (CLAUDE.md non-negotiable #3
+# branches, without reimplementing any transition (SPEC.md §0.1 (3)
 # / the M7 brief: "select that branch — do not re-implement the transition").
 # ---------------------------------------------------------------------------
 
@@ -146,6 +157,28 @@ def _seat_word(player: Player) -> str:
     return "you" if player is Player.PLAYER else "dealer"
 
 
+def _seat_has(player: Player) -> str:
+    """`_seat_word` with the verb agreed, so log lines read as English.
+
+    "you now has BURNER_PHONE x1" was the old inventory line; the redesign
+    treats the history box as something read at speed, so it says "you have a
+    phone" instead.
+    """
+    return "you have" if player is Player.PLAYER else "the dealer has"
+
+
+def _item_tally(player: Player, item: Item, count: int) -> str:
+    """One inventory line, in words: "you have a beer" / "the dealer has no saw"."""
+    name = item_display_name(item)
+    if count == 0:
+        return f"{_seat_has(player)} no {name}"
+    if count == 1:
+        # "a cigarettes" reads wrong: the plural-named items take no article.
+        article = "" if name.endswith("s") else "a "
+        return f"{_seat_has(player)} {article}{name}"
+    return f"{_seat_has(player)} {count} × {name}"
+
+
 class Session:
     """Owns the live `GameState`, its history, its log, and §9 event application.
 
@@ -162,12 +195,46 @@ class Session:
         # and narrate exactly what it reversed.
         self._history: list[tuple[GameState, str]] = []
         self.log: list[str] = []
+        # Set when an unobservable chance node has left our belief about slot
+        # 0 unrepresentable (SPEC.md §15.16(b)); `None` when the chamber is
+        # trustworthy. A `GameState` holds one chamber, so it cannot express
+        # the mixture such a node produces -- rather than commit to a branch
+        # the operator cannot actually observe, the session says so and the
+        # TUI suppresses `P(win)` until an observation collapses it.
+        self.degraded: str | None = None
+        self._degraded_history: list[str | None] = []
 
     # -- history / log ----------------------------------------------------
 
-    def _push(self, new_state: GameState, description: str) -> GameState:
-        self._history.append((self.state, description))
+    def _push(
+        self, new_state: GameState, description: str, degraded: str | None = None
+    ) -> GameState:
+        """Advance the session, carrying `degraded` (SPEC.md §15.16(b)) with the state.
+
+        `degraded` is a *reason* to start (or keep) suppressing `P(win)`.
+        When it is `None` the flag is cleared automatically as soon as the
+        event resolved or consumed the slot our belief had gone bad on:
+        either slot 0 is now a known value (a Glass or Beer observation) or
+        the chamber got shorter (a shot popped it, and the operator reported
+        the fired shell). Both are real observations that put the pool back
+        on a footing the engine can represent, which is precisely what "until
+        the next observation collapses it" means. Anything that leaves the
+        chamber alone -- an item use, an HP edit -- leaves the flag standing.
+        """
+        prior = self.state
+        self._history.append((prior, description))
+        self._degraded_history.append(self.degraded)
         self.state = new_state
+        if degraded is not None:
+            self.degraded = degraded
+        elif self.degraded is not None:
+            collapsed = (
+                new_state.chamber.slots[0] is not None
+                if len(new_state.chamber) > 0
+                else True
+            ) or len(new_state.chamber) < len(prior.chamber)
+            if collapsed:
+                self.degraded = None
         self.log.append(description)
         return self.state
 
@@ -186,6 +253,7 @@ class Session:
             raise NoUndoHistoryError("undo: history is empty")
         prior_state, description = self._history.pop()
         self.state = prior_state
+        self.degraded = self._degraded_history.pop()
         self.log.append(f'undo: reverted "{description}"')
         return self.state
 
@@ -258,26 +326,39 @@ class Session:
         actor = _seat_word(self.state.turn)
         return self._push(post, f"{actor} used BEER → {shell.name}")
 
-    def record_inverter(self, pre_shell: Shell | None = None) -> GameState:
-        """Our own Inverter (SPEC.md §5.2).
+    def record_inverter(self) -> GameState:
+        """An Inverter was used (SPEC.md §5.2), by either seat.
 
-        `pre_shell` is the slot-0 value *before* inverting, and is required
-        only when slot 0 was unresolved (the chance-node case); omit it for
-        an already-resolved slot 0, where the flip is deterministic and
-        `apply` returns a single outcome.
+        A resolved slot 0 is a deterministic flip: `apply` returns one
+        outcome and the state advances exactly.
+
+        An **unresolved** slot 0 is a chance node whose branch nobody
+        observes — neither seat learns the shell by inverting it — so our
+        correct posterior is a mixture over both branches, and a single
+        `GameState` holds a single chamber. M7 asked the operator for the
+        pre-flip value here; they cannot know it, so the answer was a guess
+        that *fabricated* knowledge rather than merely misplacing it
+        (SPEC.md §15.16(b)). The operator settled this as option (a) of
+        `docs/decisions-pending.md` item 6: refuse the entry, and mark the
+        chamber degraded until an observation collapses it.
+
+        So this takes everything the engine knows that does *not* depend on
+        the unobserved branch — the item leaves the rack, the turn's item
+        count advances, the Dealer's view updates — and restores the
+        pre-flip chamber, which is the one chamber that commits to neither
+        branch. Slot 0's true distribution is now the pool's inverted, which
+        the chamber cannot express: that is the whole reason `degraded` is
+        set and `P(win)` is suppressed rather than merely flagged.
         """
         actor = _seat_word(self.state.turn)
         outcomes = apply(self.state, Action(ActionKind.USE, Item.INVERTER), self.rules)
         if len(outcomes) == 1:
             return self._push(outcomes[0][1], f"{actor} used INVERTER (flip)")
-        if pre_shell is None:
-            raise SessionError(
-                "record_inverter: chamber slot 0 is unresolved; pre_shell is required"
-            )
-        post_shell = Shell.BLANK if pre_shell == Shell.LIVE else Shell.LIVE
-        post = _select_by_slot(self.state, outcomes, 0, post_shell)
+        post = outcomes[0][1].with_chamber(self.state.chamber)
         return self._push(
-            post, f"{actor} used INVERTER (was {pre_shell.name}) → {post_shell.name}"
+            post,
+            f"{actor} used INVERTER on an unresolved shell — belief degraded",
+            degraded=DEGRADED_INVERTER,
         )
 
     def record_expired_medicine(self, healed: bool) -> GameState:
@@ -296,7 +377,7 @@ class Session:
     #: The Dealer's information items — used privately, so we see the *use*
     #: but never the answer. Routing one of these through `record_glass` /
     #: `record_phone` would leak the Dealer's private information into our
-    #: own belief state, which CLAUDE.md names as the single easiest way to
+    #: own belief state, which SPEC.md §0.1 (5) names as the single easiest way to
     #: make every recommendation silently wrong.
     DEALER_INFO_ITEMS = frozenset({Item.MAGNIFYING_GLASS, Item.BURNER_PHONE})
 
@@ -335,9 +416,35 @@ class Session:
             .with_dealer_knows(self.state.dealer_knows | {slot_index})
         )
         name = item.config_name.replace("_", " ")
+        # The Glass's target really is observable (it is always the chambered
+        # round); the Phone's is not, so the log must not word them alike.
+        how = "private" if item is Item.MAGNIFYING_GLASS else "slot assumed, never seen"
         return self._push(
-            post, f"dealer used {name} on slot {slot_index} (private — we do not see it)"
+            post, f"dealer used {name} on slot {slot_index} ({how} — we do not see it)"
         )
+
+    def record_dealer_phone(self) -> GameState:
+        """The Dealer used its own Burner Phone (SPEC.md §15.16(a)).
+
+        M7 asked the operator which slot the Dealer checked. Nothing on
+        screen says — the phone's answer is private and so is its *target* —
+        so that prompt could only ever be answered with an invention, which
+        is the same defect §15.16(b) had for the Inverter. It is removed:
+        the slot comes from `engine.dealer.dealer_phone_target`, the single
+        rule the search itself already applies to every future Dealer phone
+        use.
+
+        That is still an assumption (index 1 — see
+        `docs/decisions-pending.md` item 10, which remains open, and SPEC.md
+        §15.9 for the direction of its bias). The change is *whose*
+        assumption it is: a documented modelling choice the search shares,
+        rather than a number the operator made up at the keyboard. Crucially
+        the live session and the search now agree; before, the operator's
+        answer could contradict what the solver assumed the Dealer knew in
+        every line it searched from that position.
+        """
+        slot = dealer_phone_target(self.state, self.rules)
+        return self.record_dealer_info_action(slot, Item.BURNER_PHONE)
 
     # -- deterministic item use / adrenaline ------------------------------
 
@@ -366,22 +473,21 @@ class Session:
         actor = _seat_word(self.state.turn)
         outcomes = apply(self.state, Action(ActionKind.USE, item), self.rules)
         assert len(outcomes) == 1, f"use_item: {item.name} was not deterministic"
-        return self._push(outcomes[0][1], f"{actor} used {item.name}")
+        return self._push(outcomes[0][1], f"{actor} used the {item_display_name(item)}")
 
     def steal(
         self,
         item: Item,
         *,
         shell: Shell | None = None,
-        pre_shell: Shell | None = None,
         healed: bool | None = None,
         phone_slot: int | None = None,
     ) -> GameState:
         """Adrenaline: steal `item` from the opponent and apply its USE (SPEC.md §6.1).
 
         Deterministic stolen items (cigarettes, handcuffs, handsaw) need no
-        extra argument. A stolen Beer needs `shell`; a stolen Inverter needs
-        `pre_shell`; a stolen Expired Medicine needs `healed`; a stolen
+        extra argument. A stolen Beer needs `shell`; a stolen Expired
+        Medicine needs `healed`; a stolen
         Magnifying Glass or Burner Phone needs `shell` (and `phone_slot` for
         the phone). Stealing a second Adrenaline is impossible by
         construction (`_adrenaline_stealable_items` excludes it).
@@ -390,7 +496,7 @@ class Session:
         outcomes = apply(
             self.state, Action(ActionKind.USE, Item.ADRENALINE, item), self.rules
         )
-        prefix = f"{actor} used ADRENALINE → {item.name}"
+        prefix = f"{actor} used adrenaline → took the {item_display_name(item)}"
         if len(outcomes) == 1:
             return self._push(outcomes[0][1], prefix)
         if item is Item.EXPIRED_MEDICINE:
@@ -405,11 +511,15 @@ class Session:
             post = _select_by_pop(self.state, outcomes, shell)
             return self._push(post, f"{prefix} → {shell.name}")
         if item is Item.INVERTER:
-            if pre_shell is None:
-                raise SessionError("steal: stolen INVERTER needs pre_shell=")
-            post_shell = Shell.BLANK if pre_shell == Shell.LIVE else Shell.LIVE
-            post = _select_by_slot(self.state, outcomes, 0, post_shell)
-            return self._push(post, f"{prefix} (was {pre_shell.name}) → {post_shell.name}")
+            # Same unobservable chance node as `record_inverter` — see its
+            # docstring and SPEC.md §15.16(b). Stealing the Inverter does not
+            # make its branch any more visible to the operator.
+            post = outcomes[0][1].with_chamber(self.state.chamber)
+            return self._push(
+                post,
+                f"{prefix} on an unresolved shell — belief degraded",
+                degraded=DEGRADED_INVERTER,
+            )
         if item is Item.MAGNIFYING_GLASS:
             if shell is None:
                 raise SessionError("steal: stolen MAGNIFYING_GLASS needs shell=")
@@ -495,15 +605,29 @@ class Session:
             lambda s: replace(s, max_hp=value).canonical(), f"edit: max_hp → {value}"
         )
 
+    def give_item(self, player: Player, item: Item) -> GameState:
+        """Declare that `player` now holds one more `item` (quick-entry, TUI M9 fix).
+
+        The `[e] item ...` grammar already lets the operator set a seat's
+        item count directly; this is the same effect for the common single-
+        item case — an item just seen on the table — without typing a
+        command. Not turn-restricted: the operator declares what is on the
+        table for either seat regardless of whose turn it is, since only
+        *using* an item is turn-gated (SPEC.md §3.3), not seeing it.
+        """
+        held = self.state.items_of(player)
+        new_counts = held.with_delta(item, 1)
+        post = self.state.with_items(player, new_counts)
+        n = new_counts.counts[item.value]
+        return self._push(post, _item_tally(player, item, n))
+
     def edit_item_count(self, player: Player, item: Item, count: int) -> GameState:
         def build(s: GameState) -> GameState:
             counts = list(s.items_of(player).counts)
             counts[item.value] = count
             return s.with_items(player, ItemCounts(tuple(counts)))
 
-        return self._edit(
-            build, f"edit: {_seat_word(player)} {item.name} → {count}"
-        )
+        return self._edit(build, _item_tally(player, item, count))
 
     def edit_sawed(self, value: bool) -> GameState:
         return self._edit(lambda s: s.with_sawed(value), f"edit: sawed → {value}")

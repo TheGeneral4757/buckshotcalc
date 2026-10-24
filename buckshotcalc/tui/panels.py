@@ -1,24 +1,36 @@
-"""Renders the dashboard from cached data. Textual/rich only.
+"""Dashboard rendering (SPEC.md §8, as amended by the 2026-09-05 redesign).
 
-Layout is the operator's explicit override of SPEC.md §8's ASCII mock (see
-the M7 design-decision message): a top-down "seating" of the table — DEALER
-above, THE TABLE (chamber) in the middle, YOU below — in the left column,
-with a fixed right rail (recommendation/analysis + the plain-language event
-LOG) that never moves regardless of what the left column shows. Every listed
-§8 element is still present; only the arrangement changed.
+The layout the operator settled on is a **banner over three columns**:
 
-`render_dashboard` is a **pure function of a `DashboardViewModel`** — it never
-solves anything and never touches `GameState`/`SearchResult` mutably. That
-split is what lets `app.py` keep the solver off the render path (SPEC.md §7.5
-/ the M7 acceptance criterion): a `SearchResult` is computed once in a
-background worker and handed here unchanged on every redraw.
+    ┌ banner ─────────────────────────────────────────────────────────────┐
+    │ whose turn it is · the recommendation, in a large numeral · why     │
+    └─────────────────────────────────────────────────────────────────────┘
+      DEALER          ITEMS  (both seats,      WHAT ELSE YOU COULD DO
+      THE GUN          every key on screen)    WHAT HAS HAPPENED
+      YOU             NEW ROUND                KEYS
 
-**Colour is never the sole carrier of meaning** (SPEC.md §8, reaffirmed by
-the operator: "it will need to work without colour... separation is also
-important"). Every colour-coded element below carries a text label, and
-`tests/test_tui.py::test_dashboard_readable_with_colour_stripped` renders
-this module's output through a `no_color=True` Console and asserts every
-meaning survives.
+Three things about it are acceptance criteria, not preferences:
+
+1. **Nothing lives behind a help key.** Every key an operator can press is
+   printed on screen, in a grid rather than a run-on line, because the old
+   single-line footer was unreadable at a glance. There is no help overlay
+   any more; `?` has nothing left to show.
+2. **Nothing paints a background.** The operator runs a translucent terminal,
+   so every style here is a foreground colour or an attribute — no `on <x>`
+   anywhere, and emphasis is carried by weight, glyphs and borders.
+3. **Colour is never the only signal** (SPEC.md §8). It stays the five
+   meanings `theme.py` names, and every coloured element also carries a word:
+   the dashboard is fully legible in monochrome, and `tests/test_tui.py`
+   asserts it.
+
+Wording is deliberately plain: "the shell in the gun", not "the chambered
+round"; "chance you win this round", not "P(win)". The spec's vocabulary
+stays in the docstrings, where a reviewer wants it, and off the screen, where
+the operator does not.
+
+Textual/rich only — the third-party layer SPEC.md §0.1 reserves for the TUI.
+Every number rendered here is already computed: `analysis.py` derives them and
+this module never touches the solver.
 """
 
 from __future__ import annotations
@@ -42,6 +54,28 @@ from buckshotcalc.tui import analysis, theme
 
 
 @dataclass(frozen=True, slots=True)
+class SetupFields:
+    """The inline new-round row (operator decision: no command-bar syntax).
+
+    `focus` is the index of the field ←/→ currently edits, or -1 when the
+    setup row is not focused — which is also what makes the arrow keys safe
+    to share with shot entry: exactly one of the two owns them at a time,
+    and the focused field is drawn with a marker so which one is never in
+    doubt.
+    """
+
+    live: int
+    blank: int
+    max_hp: int
+    focus: int = -1
+
+    FIELDS = ("LIVE", "BLANK", "MAX HP")
+
+    def values(self) -> tuple[int, int, int]:
+        return (self.live, self.blank, self.max_hp)
+
+
+@dataclass(frozen=True, slots=True)
 class DashboardViewModel:
     """A snapshot ready to render — no solving happens downstream of this."""
 
@@ -49,22 +83,50 @@ class DashboardViewModel:
     result: SearchResult | None  # None while no solve has completed yet
     solving: bool  # a background solve is currently outstanding
     reload_table_missing: bool  # SPEC.md §7.7 hazard — see app.py
-    show_analysis: bool  # `[a]` toggle
-    log: tuple[str, ...] = ()  # last few `Session.log` lines, oldest first
-    prompt: str = ""  # the foot prompt line: names the actor + pending question
-    status: str = ""  # a transient error/notice (e.g. undo confirmation, a raised SessionError)
+    degraded: str | None = None  # SPEC.md §15.16(b): belief is a mixture; P(win) suppressed
+    log: tuple[str, ...] = ()  # `Session.log` tail, oldest first
+    prompt: str = ""  # the outstanding question, phrased as a sentence
+    status: str = ""  # a transient notice (undo confirmation, a raised SessionError)
     round_number: int = 1
     seat: Player = Player.PLAYER  # the operator's seat; fixed in v1
-    item_cursor: int = -1  # ←/→ selection over the mover's held items; -1 = none
-    prompt_options: tuple[str, ...] = ()  # the outstanding prompt's keys, in order
-    prompt_cursor: int = -1  # which of `prompt_options` ←/→ has selected
-    show_help: bool = False  # `[?]` overlay
-    item_letters: tuple[tuple[str, str], ...] = ()  # (letter, item name), for the overlay
+    setup: SetupFields | None = None  # the inline new-round row
+    item_keys: tuple[tuple[Item, str], ...] = ()  # display order, with each item's key
+    pending_use: bool = False  # `space` pressed: the next letter uses instead of adds
+    pending_remove: bool = False  # `-` pressed: the next letter removes instead of adds
 
 
 # ---------------------------------------------------------------------------
 # Small presentation helpers
 # ---------------------------------------------------------------------------
+
+#: A three-row numeral, for the one number the operator reads from across the
+#: room. Box-drawing rather than a font: it renders identically everywhere and
+#: needs no third-party dependency beyond rich.
+_BIG_GLYPHS: dict[str, tuple[str, str, str]] = {
+    "0": ("┏━┓", "┃ ┃", "┗━┛"),
+    "1": ("  ┃", "  ┃", "  ┃"),
+    "2": ("┏━┓", "┏━┛", "┗━━"),
+    "3": ("┏━┓", " ━┫", "┗━┛"),
+    "4": ("┃ ┃", "┗━┫", "  ┃"),
+    "5": ("┏━━", "┗━┓", "┗━┛"),
+    "6": ("┏━━", "┣━┓", "┗━┛"),
+    "7": ("┏━┓", "  ┃", "  ┃"),
+    "8": ("┏━┓", "┣━┫", "┗━┛"),
+    "9": ("┏━┓", "┗━┫", "┗━┛"),
+    ".": ("  ", "  ", "▪ "),
+    "?": ("┏━┓", " ━┛", " ▪ "),
+    "-": ("   ", "━━━", "   "),
+}
+
+
+def big_number(text: str) -> tuple[str, str, str]:
+    """`text` as three rows of box-drawing glyphs. Unknown chars render blank."""
+    rows = ["", "", ""]
+    for ch in text:
+        glyph = _BIG_GLYPHS.get(ch, ("   ", "   ", "   "))
+        for i in range(3):
+            rows[i] += glyph[i] + " "
+    return (rows[0], rows[1], rows[2])
 
 
 def _bar(fraction: float, width: int = 12) -> str:
@@ -73,430 +135,594 @@ def _bar(fraction: float, width: int = 12) -> str:
     return theme.BAR_FILLED * filled + theme.BAR_EMPTY * (width - filled)
 
 
-def _hp_bar(hp: int, max_hp: int, width: int = 8) -> str:
-    return _bar(hp / max_hp if max_hp else 0.0, width)
+def _hp_pips(hp: int, max_hp: int) -> str:
+    """HP as pips rather than a bar: countable at a glance, and it survives
+    monochrome without needing a legend."""
+    return " ".join([theme.HP_FULL] * hp + [theme.HP_LOST] * max(max_hp - hp, 0))
 
 
-def _item_short_name(item: Item) -> str:
-    """A compact display name, derived from `Item`, not from a `rules.toml`
-    value — the item set itself is engine-owned; this is purely cosmetic
-    spacing for a narrow terminal column.
+def _count_pips(count: int, slots: int) -> str:
+    """An inventory count as pips.
 
-    Multi-word names are reduced to their final word ("magnifying_glass" ->
-    "glass", "expired_medicine" -> "medicine"), which is what an operator
-    calls them anyway and what keeps the YOU panel on one line instead of
-    wrapping mid-name. Derived by rule rather than by a lookup table so a new
-    item needs no edit here; the current item set has no last-word collision.
+    Padded out to `rules.items.max_slots` empty dots was unreadable at the
+    shipped cap of eight — the row became a field of dots with one pip in it.
+    So: pips for what is actually held, a single dot for nothing, and a
+    numeric tail past four, which is where counting by eye stops working.
     """
-    return item.config_name.rsplit("_", 1)[-1]
+    if count <= 0:
+        return theme.ITEM_NONE.ljust(5)
+    shown = min(count, 4)
+    tail = f"+{count - shown}" if count > shown else ""
+    return (theme.ITEM_HELD * shown + tail).ljust(5)
 
 
-def _no_choices_note(vm: DashboardViewModel) -> Text:
-    """Why there is nothing to rank.
+def item_display_name(item: Item) -> str:
+    """The short, plain name shown in the item grid (`magnifying_glass` → `magnifier`).
 
-    A Dealer node is a policy-evaluation node, not a choice (SPEC.md §7.2):
-    the Dealer's move is determined, so there are no alternatives to weigh.
-    Rendering an empty table here reads as a bug; saying so reads as an answer.
+    Delegates to `analysis` so the grid, the questions and the history box all
+    use one vocabulary.
     """
-    if vm.state.winner() is not None:
-        who = "you" if vm.state.winner() is vm.seat else "the DEALER"
-        return Text(f"round over — {who} won.", style="dim")
-    if vm.state.turn is not vm.seat:
-        return Text(
-            "the DEALER is to move — its policy is fixed (SPEC.md §3.3), "
-            "so there is nothing here to choose between. Record what it does.",
-            style="dim",
-        )
-    return Text("no legal actions.", style="dim")
+    return analysis.item_display_name(item)
 
 
-def _compact_label(label: str) -> str:
-    """Shorten item names inside an action label so the rail matches the seat
-    panels ("USE MAGNIFYING_GLASS" -> "USE GLASS"). Derived from `Item`, so a
-    new item needs no edit here.
-    """
-    for item in Item:
-        long = item.name
-        short = _item_short_name(item).upper()
-        if long != short:
-            label = label.replace(long, short)
+#: Plain-language rewrites of the solver's action labels. Anything not listed
+#: falls through unchanged, so a new action is never silently mislabelled.
+_PLAIN_ACTIONS = {
+    "SHOOT SELF": "SHOOT YOURSELF",
+    "SHOOT DEALER": "SHOOT THE DEALER",
+    "SHOOT PLAYER": "SHOOT YOU",
+}
+
+
+def plain_action(label: str) -> str:
+    """`SHOOT SELF` → `SHOOT YOURSELF`; `USE HANDSAW` → `USE THE SAW`."""
+    if label in _PLAIN_ACTIONS:
+        return _PLAIN_ACTIONS[label]
+    if label.startswith("USE "):
+        rest = label[4:].lower()
+        for config_name, plain in analysis.ITEM_DISPLAY_NAMES.items():
+            rest = rest.replace(config_name, plain).replace(config_name.replace("_", " "), plain)
+        return "USE THE " + rest.upper()
     return label
 
 
-def _chamber_line(state: GameState) -> Text:
-    text = Text()
-    for i, slot in enumerate(state.chamber.slots):
-        if slot == Shell.LIVE:
-            glyph, color, label = theme.LIVE_SLOT_GLYPH, theme.LIVE, "LIVE"
-        elif slot == Shell.BLANK:
-            glyph, color, label = theme.BLANK_SLOT_GLYPH, theme.BLANK, "BLANK"
-        else:
-            glyph, color, label = theme.UNKNOWN_SLOT_GLYPH, "default", None
-        marker = "▸" if i == 0 else " "
-        text.append(f"{marker} {glyph}", style=color)
-        # Colour is never the sole carrier: a resolved glyph also gets its
-        # initial as text, so LIVE/BLANK survive a colour-stripped render.
-        text.append(f" {label[0] if label else ' '}  ", style="dim")
-    return text
+def item_is_pointless(state: GameState, rules: Rules, item: Item, player: Player) -> bool:
+    """Whether using `item` right now could not possibly change anything.
 
+    Operator decision: items that cannot help are *dimmed rather than hidden*,
+    so the grid never moves under muscle memory but a wasted keystroke is
+    visibly a wasted keystroke. This is a display hint only — every one of
+    these actions stays legal and stays reachable (CLAUDE.md's "saw + beer
+    wastes the saw … it must be reachable"); the solver, not this function,
+    decides what is *losing*.
 
-def _table_panel(state: GameState) -> Panel:
-    """"THE TABLE" — the shotgun/chamber surface, seated between DEALER and YOU."""
-    summary = analysis.chamber_summary(state)
-    body = Table.grid(padding=(0, 1))
-    body.add_column()
-    rows: list[RenderableType] = [_chamber_line(state), Text("▲ chambered", style="dim")]
-    rows.append(
-        Text.assemble(
-            (f"LIVE {summary.total_live}", theme.LIVE),
-            "    ",
-            (f"BLANK {summary.total_blank}", theme.BLANK),
+    Every threshold read here comes from `rules` (SPEC.md §10), never a
+    literal.
+    """
+    semantics = rules.item_semantics
+    shells_left = len(state.chamber.slots)
+    if item is Item.HANDSAW:
+        return state.sawed and not semantics.handsaw.stackable
+    if item is Item.HANDCUFFS:
+        return state.cuffed[state.turn.other.value] and not (
+            semantics.handcuffs.stackable_on_cuffed_target
         )
-    )
-    rows.append(
-        Text.assemble(
-            (f"P(LIVE) chambered {_bar(summary.p_live)} {summary.p_live:.0%}", theme.LIVE),
-        )
-    )
-    for r in rows:
-        body.add_row(r)
-    return Panel(body, title="THE TABLE", border_style="white", title_align="center")
+    if item is Item.CIGARETTES:
+        return state.hp[player.value] >= state.max_hp
+    if item in (Item.BEER, Item.MAGNIFYING_GLASS, Item.INVERTER, Item.BURNER_PHONE):
+        return shells_left == 0
+    if item is Item.REMOTE:
+        # 1v1 only in v1: a turn-order reversal needs more seats than exist.
+        return semantics.remote.min_players > 2
+    if item is Item.ADRENALINE:
+        return not any(n for _i, n in state.items_of(player.other).held())
+    return False
 
 
-def _seat_panel(
-    title: str,
-    hp: int,
-    max_hp: int,
-    items: tuple[tuple[Item, int], ...],
-    sawed: bool,
-    cuffed: bool,
-    is_movers_turn: bool,
-    numbered: bool,
-    cursor: int = -1,
-) -> Panel:
-    body = Table.grid(padding=(0, 1))
-    body.add_column()
-    body.add_row(Text(f"HP {_hp_bar(hp, max_hp)} {hp}/{max_hp}"))
-    if items:
-        key_map = analysis.build_item_key_map() if numbered else {}
-        cells = []
-        for i, (item, n) in enumerate(items):
-            # A count of one is the common case and adds nothing; only a
-            # stack is worth the two characters.
-            count = f" x{n}" if n > 1 else ""
-            prefix = f"[{i + 1}/{key_map[item]}] " if numbered else ""
-            cells.append(f"{prefix}{_item_short_name(item)}{count}")
-        # Two per row (the operator's chosen mock): eight items stay four
-        # bounded rows instead of one line that wraps mid-name.
-        wells = Table.grid(padding=(0, 2))
-        wells.add_column()
-        wells.add_column()
-        for i in range(0, len(cells), 2):
-            row = []
-            for j in (i, i + 1):
-                if j >= len(cells):
-                    row.append(Text(""))
-                elif j == cursor:
-                    # The selection has to be *visible* or it is not
-                    # navigation: reverse video plus ‹› so it survives mono.
-                    row.append(Text(f"‹{cells[j]}›", style="reverse bold"))
-                else:
-                    row.append(Text(f" {cells[j]}"))
-            wells.add_row(*row)
-        body.add_row(wells)
+# ---------------------------------------------------------------------------
+# The banner: whose turn it is, and the one number that matters
+# ---------------------------------------------------------------------------
+
+
+def _turn_line(vm: DashboardViewModel) -> Text:
+    """The turn, stated so loudly it cannot be misread.
+
+    The operator's single biggest complaint about the old dashboard was that
+    whose turn it was took reading to work out; it is now a full-width line
+    with a direction, a word, and a sentence.
+    """
+    yours = vm.state.turn is vm.seat
+    if yours:
+        body = "◀◀◀   YOUR TURN — the gun is in your hands   ▶▶▶"
+        style = f"bold {theme.RECOMMENDED}"
     else:
-        body.add_row(Text("(no items)", style="dim"))
-    flags = []
-    if sawed:
-        flags.append(theme.SAWED_FLAG)
-    if cuffed:
-        flags.append(theme.CUFFED_FLAG)
-    flag_line = "⚑ " + " ".join(flags) if flags else ""
-    if is_movers_turn:
-        flag_line = (flag_line + "  " if flag_line else "") + "◀ TURN"
-    if flag_line:
-        body.add_row(Text(flag_line, style=theme.WARNING if flags else "bold"))
-    return Panel(body, title=title, border_style="white", title_align="center")
+        body = "▶▶▶   THE DEALER'S TURN — enter what it does   ◀◀◀"
+        style = f"bold {theme.WARNING}"
+    return Text(body, style=style, justify="center")
 
 
-def _left_column(state: GameState, item_cursor: int = -1) -> RenderableType:
-    dealer = _seat_panel(
-        "DEALER",
-        state.hp[Player.DEALER],
-        state.max_hp,
-        tuple(state.items_of(Player.DEALER).held()),
-        state.sawed and state.turn is Player.DEALER,
-        state.is_cuffed(Player.DEALER),
-        is_movers_turn=(state.turn is Player.DEALER),
-        numbered=False,
-        cursor=item_cursor if state.turn is Player.DEALER else -1,
-    )
-    table = _table_panel(state)
-    you = _seat_panel(
-        "YOU",
-        state.hp[Player.PLAYER],
-        state.max_hp,
-        tuple(state.items_of(Player.PLAYER).held()),
-        state.sawed and state.turn is Player.PLAYER,
-        state.is_cuffed(Player.PLAYER),
-        is_movers_turn=(state.turn is Player.PLAYER),
-        numbered=True,
-        cursor=item_cursor if state.turn is Player.PLAYER else -1,
-    )
-    return Group(dealer, table, you)
-
-
-# ---------------------------------------------------------------------------
-# Right rail
-# ---------------------------------------------------------------------------
-
-
-def _recommendation_block(vm: DashboardViewModel) -> RenderableType:
+def _headline_number(vm: DashboardViewModel) -> tuple[str, str]:
+    """`(text-for-the-big-numeral, plain-language caption)`."""
+    if vm.degraded is not None:
+        return ("?", "the shell count is uncertain — see the notice below")
     if vm.reload_table_missing:
+        return ("?", "no answer yet: the reload table has not been built")
+    if vm.result is None:
+        return ("?", "working it out…")
+    return (f"{vm.result.value * 100:.1f}", "chance you win this round")
+
+
+def _why_line(vm: DashboardViewModel) -> Text:
+    """One plain sentence saying *why*, under every recommendation.
+
+    Deliberately about the position, not the search: it restates what is known
+    about the shell in the gun, which is the fact that moves the number most.
+    """
+    chamber = vm.state.chamber
+    if not chamber.slots:
+        return Text("the gun is empty — load the next round.", style="dim")
+    first = chamber.slots[0]
+    if first is Shell.LIVE:
         return Text(
-            "RELOAD TABLE NOT BUILT\n"
-            "Recommendations unavailable (SPEC.md §7.7): the exact reload "
-            "fixed point takes on the order of tens of minutes at shipped "
-            "scale and has never completed a sweep. The tool will not "
-            "block waiting on it. See docs/decisions-pending.md.",
-            style=theme.WARNING,
+            "why: the shell in the gun is LIVE — it will fire.", style=theme.LIVE
         )
-    if vm.solving or vm.result is None:
-        return Text("solving…", style="dim")
+    if first is Shell.BLANK:
+        return Text(
+            "why: the shell in the gun is a BLANK — shooting yourself costs nothing "
+            "and you keep the gun.",
+            style=theme.BLANK,
+        )
+    live, blank = chamber.unknown_live, chamber.unknown_blank
+    pct = chamber.p_live() * 100
+    live_word = "shell" if live == 1 else "shells"
+    blank_word = "shell" if blank == 1 else "shells"
+    return Text(
+        f"why: {live} live {live_word} and {blank} blank {blank_word} unaccounted for — "
+        f"the shell in the gun fires {pct:.0f}% of the time.",
+        style="dim",
+    )
 
-    result = vm.result
-    alts = analysis.ranked_alternatives(result, vm.seat)
-    if not alts:
-        return Group(
-            Text(f"P(win) = {result.value:.1%}", style=theme.RECOMMENDED),
-            _no_choices_note(vm),
-        )
 
-    rows = Table.grid(padding=(0, 1))
-    rows.add_column()
-    rows.add_column(justify="right")
-    rows.add_column()
-    for alt in alts:
-        marker = "▶" if alt.is_best else " "
-        style = theme.RECOMMENDED if alt.is_best else theme.ALTERNATIVE
-        mark = theme.WASTED_MARK if alt.wasted else ""
-        rows.add_row(
-            Text(f"{marker} {_compact_label(alt.label)}", style=style),
-            Text(f"{alt.value:.1%}", style=style),
-            Text(mark, style=theme.WARNING),
-        )
-    parts: list[RenderableType] = [rows]
-    if result.cap_reached:
-        parts.append(
+def _banner(vm: DashboardViewModel) -> Panel:
+    number, caption = _headline_number(vm)
+    rows = big_number(number)
+    best = ""
+    if vm.result is not None and vm.result.children and vm.degraded is None:
+        best = plain_action(analysis.action_label(vm.result.children[0].action, vm.seat))
+
+    # The per-cent sign is part of the number, so it appears only when there
+    # *is* a number: a bare "?" followed by "%" would read as a percentage
+    # that failed to print rather than as "no answer" (SPEC.md §15.16(b)
+    # wants the absence to be unmistakable).
+    unit = "  %" if number != "?" else ""
+    left = Text()
+    left.append(rows[0] + "\n", style=f"bold {theme.RECOMMENDED}")
+    left.append(rows[1] + unit + "\n", style=f"bold {theme.RECOMMENDED}")
+    left.append(rows[2], style=f"bold {theme.RECOMMENDED}")
+
+    right = Text()
+    right.append(caption.upper() + "\n", style="dim")
+    if best:
+        right.append(f"▶▶  {best}\n", style=f"bold {theme.RECOMMENDED}")
+    elif vm.solving:
+        right.append("working…\n", style=theme.WARNING)
+    else:
+        right.append("no recommendation yet\n", style=theme.WARNING)
+    right.append_text(_why_line(vm))
+
+    grid = Table.grid(padding=(0, 3))
+    grid.add_column(justify="left", no_wrap=True)
+    grid.add_column(justify="left", ratio=1)
+    grid.add_row(left, right)
+
+    body: list[RenderableType] = [_turn_line(vm), Text(""), grid]
+    for note in _notices(vm):
+        body.append(note)
+    return Panel(
+        Group(*body),
+        title=f"ROUND {vm.round_number}",
+        title_align="left",
+        border_style=theme.BORDER,
+        box=box.ROUNDED,
+    )
+
+
+def _notices(vm: DashboardViewModel) -> list[Text]:
+    """Warnings that must never be silently dropped (SPEC.md §7.7, §15.16(b))."""
+    out: list[Text] = []
+    if vm.degraded is not None:
+        out.append(Text(f"⚠ {vm.degraded}", style=theme.WARNING))
+    if vm.reload_table_missing:
+        out.append(
             Text(
-                "SEARCH CAP REACHED — truncated subtree, value is provisional "
-                "(SPEC.md §7.5).",
+                "⚠ the reload table has not been built, so no number can be shown "
+                "for positions that reach a reload.",
                 style=theme.WARNING,
             )
         )
-    return Group(*parts)
-
-
-def _analysis_block(vm: DashboardViewModel) -> RenderableType:
-    if vm.result is None:
-        return Text("solving…", style="dim")
-    result = vm.result
-
-    slot_table = Table(
-        title="Per-slot P(live)", show_header=True, expand=True, box=box.SIMPLE
-    )
-    slot_table.add_column("Slot")
-    slot_table.add_column("P(live)")
-    slot_table.add_column("Status")
-    for sp in analysis.slot_probabilities(vm.state):
-        status = sp.resolved.name if sp.resolved is not None else "unresolved"
-        color = theme.LIVE if sp.p_live >= 0.5 else theme.BLANK
-        slot_table.add_row(str(sp.index), f"{sp.p_live:.0%}", Text(status, style=color))
-
-    items_table = Table(
-        title="Per-item valuation", show_header=True, expand=True, box=box.SIMPLE
-    )
-    items_table.add_column("Item")
-    items_table.add_column("P(win)")
-    items_table.add_column("")
-    valuations = analysis.item_valuations(result, vm.seat)
-    for iv in valuations:
-        items_table.add_row(
-            _compact_label(iv.label),
-            f"{iv.value:.1%}",
-            theme.WASTED_MARK if iv.wasted else "",
+    if vm.result is not None and vm.result.cap_reached:
+        # SPEC.md §7.5: a truncated subtree makes the value provisional. It
+        # was a footer line before; it belongs on the banner, beside the
+        # number it qualifies.
+        out.append(
+            Text(
+                "⚠ SEARCH CAP REACHED — the search stopped early somewhere below "
+                "this position, so the number is provisional.",
+                style=theme.WARNING,
+            )
         )
+    return out
 
-    diagnostics = Text(
-        f"nodes evaluated: {result.nodes:,}\n"
-        f"search cap reached: {'yes' if result.cap_reached else 'no'}",
-        style="dim",
-    )
-    blocks: list[RenderableType] = [slot_table]
-    if valuations:
-        blocks.append(items_table)
+
+# ---------------------------------------------------------------------------
+# Column one: the table, seen from above
+# ---------------------------------------------------------------------------
+
+
+def _seat_panel(vm: DashboardViewModel, player: Player, rules: Rules) -> Panel:
+    state = vm.state
+    is_you = player is vm.seat
+    moving = state.turn is player
+    title = "YOU" if is_you else "DEALER"
+    lines: list[Text] = []
+
+    hp = Text()
+    hp.append("HEALTH   ", style="dim")
+    hp.append(_hp_pips(state.hp[player.value], state.max_hp), style=theme.LIVE)
+    hp.append(f"   {state.hp[player.value]}/{state.max_hp}")
+    lines.append(hp)
+
+    flags = Text("STATUS   ", style="dim")
+    parts: list[tuple[str, str]] = []
+    if state.cuffed[player.value]:
+        parts.append((f"⛓ {theme.CUFFED_FLAG} — skips a turn", theme.WARNING))
+    if moving and state.sawed:
+        parts.append((f"▰ {theme.SAWED_FLAG} — the next hit is doubled", theme.LIVE))
+    if not parts:
+        flags.append("nothing")
     else:
-        blocks.append(_no_choices_note(vm))
-    blocks.append(diagnostics)
-    return Group(*blocks)
+        for i, (word, style) in enumerate(parts):
+            if i:
+                flags.append("   ")
+            flags.append(word, style=style)
+    lines.append(flags)
+
+    if not is_you and state.dealer_knows:
+        known = ", ".join(str(i + 1) for i in sorted(state.dealer_knows))
+        lines.append(
+            Text(f"KNOWS    shells {known} — it has seen these", style=theme.WARNING)
+        )
+
+    if moving:
+        lines.append(Text("▶ moving now", style=f"bold {theme.RECOMMENDED}"))
+
+    return Panel(
+        Group(*lines),
+        title=title + ("   ◀ MOVING" if moving else ""),
+        title_align="left",
+        border_style=theme.RECOMMENDED if moving else theme.BORDER,
+        box=box.ROUNDED,
+    )
 
 
-def _log_block(log: tuple[str, ...]) -> RenderableType:
-    if not log:
-        return Text("(no events yet)", style="dim")
-    return Group(*(Text(line) for line in log))
+def _gun_panel(vm: DashboardViewModel) -> Panel:
+    """The shells as cards, each carrying its own chance of firing.
 
-
-def _right_rail(vm: DashboardViewModel) -> RenderableType:
-    """The rail: recommendation-or-analysis above, the event LOG below.
-
-    Two stacked panels rather than one tall box, so the rail keeps the same
-    boxed rhythm as the left column's DEALER / THE TABLE / YOU instead of
-    reading as a single short box floating beside three.
+    Replaces the old `? ? L ?` strip: a per-slot bar is the thing the operator
+    actually reads, and a resolved slot says LIVE/BLANK in words so the panel
+    survives monochrome.
     """
-    top = _analysis_block(vm) if vm.show_analysis else _recommendation_block(vm)
-    top_title = "ANALYSIS BOARD" if vm.show_analysis else "RECOMMENDATION"
-    return Group(
-        Panel(top, title=top_title, border_style="white", title_align="center"),
-        Panel(_log_block(vm.log), title="LOG", border_style="white", title_align="center"),
+    state = vm.state
+    slots = analysis.slot_probabilities(state)
+    summary = analysis.chamber_summary(state)
+
+    header = Text()
+    header.append(f"{summary.total_live} LIVE", style=theme.LIVE)
+    header.append("  ·  ")
+    header.append(f"{summary.total_blank} BLANK", style=theme.BLANK)
+    header.append(f"  ·  {len(state.chamber.slots)} still in the gun", style="dim")
+
+    if not slots:
+        return Panel(
+            Group(header, Text("")),
+            title="THE GUN",
+            title_align="left",
+            border_style=theme.BORDER,
+            box=box.ROUNDED,
+        )
+
+    cards = Table.grid(padding=(0, 0))
+    for _ in slots:
+        cards.add_column(justify="center")
+
+    top, ids, bars, labels, bottom = [], [], [], [], []
+    for i, slot in enumerate(slots):
+        marker = "▸" if i == 0 else " "
+        if slot.resolved is Shell.LIVE:
+            label, style = "LIVE", theme.LIVE
+        elif slot.resolved is Shell.BLANK:
+            label, style = "BLNK", theme.BLANK
+        else:
+            label, style = f"{slot.p_live * 100:.0f}%", "default"
+        top.append(Text("┌────┐", style="dim"))
+        ids.append(Text(f"│{marker}{i + 1:<3}│", style="dim"))
+        bars.append(Text("│", style="dim") + Text(_bar(slot.p_live, 4), style=style)
+                    + Text("│", style="dim"))
+        labels.append(Text("│", style="dim") + Text(f"{label:^4}", style=style)
+                      + Text("│", style="dim"))
+        bottom.append(Text("└────┘", style="dim"))
+    for row in (top, ids, bars, labels, bottom):
+        cards.add_row(*row)
+
+    chambered = Text("▸ shell 1 is in the gun now", style="dim")
+    return Panel(
+        Group(header, Text(""), cards, Text(""), chambered),
+        title="THE GUN",
+        title_align="left",
+        border_style=theme.BORDER,
+        box=box.ROUNDED,
     )
 
 
 # ---------------------------------------------------------------------------
-# Footer
+# Column two: items (the panel the whole redesign is built around)
 # ---------------------------------------------------------------------------
 
 
-def _prompt_line(vm: DashboardViewModel) -> Text:
-    if vm.status:
-        return Text(f"▸ {vm.status}", style=theme.WARNING)
-    if not vm.prompt:
-        return Text("▸ ready", style="dim")
-    line = Text(f"▸ {vm.prompt}", style="bold")
-    # Show ←/→ position within the prompt's own options, so the secondary
-    # navigation path is visible rather than invisible state.
-    if vm.prompt_options and vm.prompt_cursor >= 0:
-        line.append("   ")
-        for i, opt in enumerate(vm.prompt_options):
-            if i:
-                line.append(" ")
-            if i == vm.prompt_cursor:
-                line.append(f"‹{opt}›", style="reverse bold")
-            else:
-                line.append(f" {opt} ", style="dim")
-        line.append("  ↵ to confirm", style="dim")
-    return line
+def _items_panel(vm: DashboardViewModel, rules: Rules) -> Panel:
+    """Every item, every key, both inventories — always on screen.
 
-
-def _help_overlay(vm: DashboardViewModel, rules: Rules) -> Panel:
-    """The `[?]` overlay: the whole key map, including the item letters.
-
-    SPEC.md §9's table plus the M7 extensions (target-first shot entry, the
-    `y`/`n` medicine keys of SPEC.md §15.15, ESC, and arrow navigation). The
-    item letters are listed here because the footer shows only the numbers.
+    The operator's brief: choosing what you and the Dealer hold is the single
+    most common thing done with this tool, so it gets a permanent panel where
+    the key is printed beside the name and nothing has to be remembered. A key
+    means exactly one thing here: `c` adds cigarettes to *your* rack, `C` adds
+    them to the Dealer's. Using is a separate gesture (`space` first), so no
+    key ever changes meaning based on what happens to be held.
     """
-    groups: list[tuple[str, tuple[tuple[str, str], ...]]] = [
-        (
-            "RECORD WHAT HAPPENED",
-            (
-                ("s / d", "target: the shot was at self / at the dealer"),
-                ("l / b", "result: the shell was live / blank"),
-                (f"1-{rules.items.max_slots}", "use the item in that slot"),
-                ("g", "magnifying glass, then l / b"),
-                ("p", "burner phone: slot, then l / b"),
-                ("y / n", "expired medicine: healed / harmed (SPEC.md §15.15)"),
-            ),
-        ),
-        (
-            "FIX AND NAVIGATE",
-            (
-                ("u", "undo — unbounded, and it says what it undid"),
-                ("e", "edit any field directly (desync recovery)"),
-                ("n", "new load — same round, health carries"),
-                ("r", "new round — health resets"),
-                ("esc", "cancel a half-entered event"),
-                ("← →", "move the selection; ↵ confirms it"),
-            ),
-        ),
-        (
-            "VIEW",
-            (
-                ("a", "toggle the analysis board"),
-                ("?", "this overlay"),
-                ("q", "quit"),
-            ),
-        ),
-    ]
+    slots = rules.items.max_slots
     grid = Table.grid(padding=(0, 2))
-    grid.add_column(style="bold", justify="right")
-    grid.add_column()
-    for title, rows in groups:
-        grid.add_row("", Text(title, style="bold"))
-        for k, meaning in rows:
-            grid.add_row(k, Text(meaning, style="dim"))
-        grid.add_row("", "")
-    if vm.item_letters:
-        grid.add_row("", Text("ITEM LETTERS", style="bold"))
+    grid.add_column(justify="left", no_wrap=True)  # key
+    grid.add_column(justify="left", no_wrap=True)  # name
+    grid.add_column(justify="left", no_wrap=True)  # yours
+    grid.add_column(justify="left", no_wrap=True)  # dealer's
+
+    grid.add_row(Text(""), Text(""), Text("YOU", style="dim"), Text("DEALER", style="dim"))
+    for item, key in vm.item_keys:
+        mine = vm.state.items_of(vm.seat)[item]
+        theirs = vm.state.items_of(vm.seat.other)[item]
+        pointless = item_is_pointless(vm.state, rules, item, vm.state.turn)
+        name_style = "dim" if pointless else "default"
         grid.add_row(
-            "",
-            Text(
-                "  ".join(f"{letter}={name}" for letter, name in vm.item_letters),
-                style="dim",
-            ),
+            Text(f"[{key}]", style="dim" if pointless else theme.RECOMMENDED),
+            Text(item_display_name(item), style=name_style),
+            Text(_count_pips(mine, slots), style="dim" if not mine else name_style),
+            Text(_count_pips(theirs, slots), style="dim" if not theirs else name_style),
         )
-        grid.add_row(
-            "",
+
+    legend = Table.grid(padding=(0, 2))
+    legend.add_column(justify="right", no_wrap=True)
+    legend.add_column(justify="left", no_wrap=True)
+    for gesture, meaning in (
+        ("key", "you have one"),
+        ("SHIFT+key", "the dealer has one"),
+        ("space key", "it was used"),
+        ("- key", "take one away"),
+    ):
+        legend.add_row(Text(gesture, style=theme.RECOMMENDED), Text(meaning))
+
+    note = Text(
+        "\ndimmed = held, but using it now would change nothing", style="dim"
+    )
+
+    return Panel(
+        Group(grid, Text(""), legend, note),
+        title="ITEMS",
+        title_align="left",
+        border_style=theme.BORDER,
+        box=box.ROUNDED,
+    )
+
+
+def _setup_panel(vm: DashboardViewModel) -> Panel:
+    """The inline new-round row — steppers, not a command-bar grammar.
+
+    Focused (`tab`) it owns ←/→; unfocused it is a read-only summary and the
+    arrows belong to shot entry.
+    """
+    setup = vm.setup
+    focused = setup is not None and setup.focus >= 0
+    if setup is None:
+        setup = SetupFields(live=0, blank=0, max_hp=vm.state.max_hp)
+
+    row = Text()
+    for i, (name, value) in enumerate(zip(SetupFields.FIELDS, setup.values(), strict=True)):
+        on = focused and setup.focus == i
+        row.append("   ")
+        row.append(f"{name} ", style=f"bold {theme.RECOMMENDED}" if on else "dim")
+        row.append("◂ " if on else "  ", style=theme.RECOMMENDED)
+        row.append(str(value), style="bold" if on else "default")
+        row.append(" ▸" if on else "  ", style=theme.RECOMMENDED)
+
+    hint = Text()
+    if focused:
+        hint.append("←→ change   tab next field   enter load the round   esc leave",
+                    style=theme.RECOMMENDED)
+    else:
+        hint.append("tab", style=theme.RECOMMENDED)
+        hint.append(" to edit these, ")
+        hint.append("enter", style=theme.RECOMMENDED)
+        hint.append(" to load a fresh round with them", style="default")
+
+    return Panel(
+        Group(row, Text(""), hint),
+        title="NEW ROUND" + ("   ◀ EDITING" if focused else ""),
+        title_align="left",
+        border_style=theme.RECOMMENDED if focused else theme.BORDER,
+        box=box.ROUNDED,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Column three: alternatives, history, keys
+# ---------------------------------------------------------------------------
+
+
+def _alternatives_panel(vm: DashboardViewModel) -> Panel:
+    rows: list[Text] = []
+    alternatives = (
+        analysis.ranked_alternatives(vm.result, vm.seat)
+        if vm.result is not None and vm.degraded is None
+        else ()
+    )
+    if not alternatives:
+        rows.append(Text("nothing to choose here yet", style="dim"))
+    for alt in alternatives:
+        line = Text()
+        line.append("▶ " if alt.is_best else "  ",
+                    style=f"bold {theme.RECOMMENDED}" if alt.is_best else "dim")
+        label = plain_action(alt.label)
+        if alt.wasted:
+            label += f" {theme.WASTED_MARK} wastes it"
+        line.append(f"{label:<30}", style=theme.RECOMMENDED if alt.is_best else theme.ALTERNATIVE)
+        line.append(f"{alt.value * 100:5.1f}%  ")
+        line.append(_bar(alt.value, 18),
+                    style=theme.RECOMMENDED if alt.is_best else theme.ALTERNATIVE)
+        rows.append(line)
+    if vm.result is not None:
+        # The `[a]` analysis board's search diagnostics (SPEC.md §8), folded
+        # into the panel they qualify rather than hidden behind a toggle —
+        # §8's own opening requirement is "everything visible simultaneously,
+        # no drill-down".
+        rows.append(
             Text(
-                "numbers follow what is on screen; letters never move.",
+                f"\nsearched {vm.result.nodes:,} positions"
+                + ("  ·  stopped early at the search cap" if vm.result.cap_reached else ""),
                 style="dim",
-            ),
+            )
         )
     return Panel(
-        grid,
+        Group(*rows),
+        title="WHAT ELSE YOU COULD DO",
+        title_align="left",
+        border_style=theme.BORDER,
+        box=box.ROUNDED,
+    )
+
+
+def _log_panel(vm: DashboardViewModel) -> Panel:
+    """The history box — deliberately tall (operator decision: "longer log")."""
+    if not vm.log:
+        rows = [Text("nothing has happened yet", style="dim")]
+    else:
+        rows = []
+        for i, line in enumerate(vm.log):
+            newest = i == len(vm.log) - 1
+            rows.append(
+                Text(("▸ " if newest else "· ") + line,
+                     style="default" if newest else "dim")
+            )
+    return Panel(
+        Group(*rows),
+        title="WHAT HAS HAPPENED",
+        title_align="left",
+        border_style=theme.BORDER,
+        box=box.ROUNDED,
+    )
+
+
+#: The key legend, as a grid of (heading, key, meaning) rows. On screen at all
+#: times, in columns — the old run-on footer line was the thing the operator
+#: could not read at a glance.
+_KEY_ROWS: tuple[tuple[str, str, str], ...] = (
+    ("SHOTS", "↑", "the shot was at yourself…"),
+    ("", "↓", "the shot was at the other one…"),
+    ("", "then ← →", "…and it was a blank / a live shell"),
+    ("ITEMS", "key", "you have one"),
+    ("", "SHIFT+key", "the dealer has one"),
+    ("", "space then key", "it was used"),
+    ("", "- then key", "take one away"),
+    ("ROUND", "tab", "edit the new-round numbers"),
+    ("", "enter", "start that round"),
+    ("", "ctrl+l", "the gun was reloaded mid-round"),
+    ("FIXING", "ctrl+z", "undo — it says what it undid"),
+    ("", "esc", "back out of the question on screen"),
+    ("", "ctrl+q", "quit"),
+)
+
+
+def _keys_panel(vm: DashboardViewModel) -> Panel:
+    # Two columns, with each group's heading on its own row: a third column
+    # for the heading is the first thing to be truncated when the rail is
+    # narrow, and a legend that reads "S…" is no legend at all.
+    grid = Table.grid(padding=(0, 2))
+    grid.add_column(justify="right", no_wrap=True)
+    grid.add_column(justify="left")
+    for heading, key, meaning in _KEY_ROWS:
+        if heading:
+            grid.add_row(Text(""), Text(heading, style="dim"))
+        grid.add_row(Text(key, style=theme.RECOMMENDED), Text(meaning))
+    items = Table.grid(padding=(0, 2))
+    for _ in range(2):
+        items.add_column(justify="right", no_wrap=True)
+        items.add_column(justify="left", no_wrap=True)
+    half = (len(vm.item_keys) + 1) // 2
+    for left, right in zip(vm.item_keys[:half], vm.item_keys[half:], strict=False):
+        items.add_row(
+            Text(left[1], style=theme.RECOMMENDED),
+            Text(item_display_name(left[0])),
+            Text(right[1], style=theme.RECOMMENDED),
+            Text(item_display_name(right[0])),
+        )
+
+    return Panel(
+        Group(grid, Text("\nitem keys", style="dim"), items),
         title="KEYS",
-        subtitle="any key closes this",
-        border_style="white",
-        title_align="center",
+        title_align="left",
+        border_style=theme.BORDER,
+        box=box.ROUNDED,
     )
-
-
-def _keybind_line(rules: Rules) -> Text:
-    max_slot = rules.items.max_slots
-    return Text(
-        f"[s/d] target  [l/b] result  [1-{max_slot}] item  [g] glass  [p] phone  "
-        "[u] undo  [n] new load  [r] new round  [e] edit  [a] analysis  "
-        "[esc] cancel  [?] help  [q] quit",
-        style="dim",
-    )
-
-
-def _footer(vm: DashboardViewModel, rules: Rules) -> Group:
-    return Group(_prompt_line(vm), _keybind_line(rules))
 
 
 # ---------------------------------------------------------------------------
-# Entry point
+# The question / notice line
+# ---------------------------------------------------------------------------
+
+
+def _status_line(vm: DashboardViewModel) -> Text:
+    if vm.prompt:
+        return Text("▸ " + vm.prompt, style=f"bold {theme.WARNING}")
+    if vm.pending_use:
+        return Text("▸ space — now press an item's key to say it was used  (esc cancels)",
+                    style=f"bold {theme.RECOMMENDED}")
+    if vm.pending_remove:
+        return Text("▸ minus — now press an item's key to take one away  (esc cancels)",
+                    style=f"bold {theme.RECOMMENDED}")
+    if vm.status:
+        return Text("▸ " + vm.status, style=theme.WARNING)
+    if vm.solving:
+        return Text("▸ working out the answer…", style="dim")
+    return Text("▸ ready", style="dim")
+
+
+# ---------------------------------------------------------------------------
+# Assembly
 # ---------------------------------------------------------------------------
 
 
 def render_dashboard(vm: DashboardViewModel, rules: Rules) -> Group:
-    """The whole dashboard, as one renderable — the sole entry point `app.py` calls.
-
-    Never solves; every value here is read from `vm`. Layout: a left column
-    (DEALER / THE TABLE / YOU, top to bottom) beside a fixed right rail
-    (recommendation-or-analysis, then the event LOG), with a full-width
-    footer below (operator's M7 layout decision, overriding SPEC.md §8's
-    single-column mock — every element §8 lists is still present).
-    """
-    header = Text(
-        f"BUCKSHOTCALC · GAMBLE LIMITED LTD — ROUND {vm.round_number} · "
-        f"MAX HP {vm.state.max_hp}",
-        style="bold",
+    """The banner over three columns (see the module docstring)."""
+    left = Group(
+        _seat_panel(vm, vm.seat.other, rules),
+        _gun_panel(vm),
+        _seat_panel(vm, vm.seat, rules),
     )
-    if vm.show_help:
-        return Group(header, _help_overlay(vm, rules), _footer(vm, rules))
-    columns = Table.grid(padding=(0, 1), expand=True)
-    columns.add_column(ratio=3)
-    columns.add_column(ratio=2)
-    columns.add_row(_left_column(vm.state, vm.item_cursor), _right_rail(vm))
-    return Group(header, columns, _footer(vm, rules))
+    middle = Group(_items_panel(vm, rules), _setup_panel(vm))
+    right = Group(_alternatives_panel(vm), _log_panel(vm), _keys_panel(vm))
+
+    body = Table.grid(padding=(0, 1), expand=True)
+    body.add_column(ratio=34)
+    body.add_column(ratio=30)
+    body.add_column(ratio=36)
+    body.add_row(left, middle, right)
+
+    return Group(_banner(vm), body, _status_line(vm))
