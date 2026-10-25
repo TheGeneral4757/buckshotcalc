@@ -101,7 +101,7 @@ raising" is not a test. Mark Monte Carlo and reload-fixed-point tests `slow`.
 
 ## Open questions
 
-SPEC.md §15 lists thirteen. Each is a question about the *game*, and each is a
+SPEC.md §15 lists the open ones. Each is a question about the *game*, and each is a
 `rules.toml` edit rather than a code change. If implementation surfaces a
 fourteenth, add it there rather than deciding it in code.
 
