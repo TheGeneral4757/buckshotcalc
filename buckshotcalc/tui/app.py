@@ -69,7 +69,7 @@ from textual.widgets import Static
 
 from buckshotcalc.engine.actions import Action, ActionKind, legal_actions
 from buckshotcalc.engine.rules import Rules, load_rules
-from buckshotcalc.engine.solver import SearchResult, Solver
+from buckshotcalc.engine.solver import SearchCancelled, SearchResult, Solver
 from buckshotcalc.engine.state import (
     ChamberState,
     GameMode,
@@ -175,6 +175,7 @@ class BuckshotApp(App[None]):
 
         self._result: SearchResult | None = None
         self._solving = False
+        self._solve_cancel: threading.Event | None = None
         self._reload_table_missing = False
         # ctrl+t's background build (decision 5): the tracker exists only while it runs.
         self._build: analysis.ReloadBuildTracker | None = None
@@ -267,9 +268,13 @@ class BuckshotApp(App[None]):
     # -- background solving -------------------------------------------------
 
     def _request_solve(self) -> None:
-        self.run_worker(self._solve(), exclusive=True, group="solve")
+        # Cancelling a worker does not stop its thread; the event does.
+        if self._solve_cancel is not None:
+            self._solve_cancel.set()
+        self._solve_cancel = threading.Event()
+        self.run_worker(self._solve(self._solve_cancel), exclusive=True, group="solve")
 
-    async def _solve(self) -> None:
+    async def _solve(self, cancel: threading.Event) -> None:
         state = self.session.state
         if not self.solver.has_cached_reload_table():
             self._reload_table_missing = True
@@ -279,7 +284,10 @@ class BuckshotApp(App[None]):
         self._reload_table_missing = False
         self._solving = True
         self._refresh()
-        result = await asyncio.to_thread(self.solver.evaluate, state)
+        try:
+            result = await asyncio.to_thread(self.solver.evaluate, state, cancel)
+        except SearchCancelled:
+            return
         if state == self.session.state:
             self._result = result
             self._solving = False

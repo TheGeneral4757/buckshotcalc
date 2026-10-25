@@ -44,6 +44,7 @@ import json
 import multiprocessing as mp
 import os
 import random
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -90,6 +91,10 @@ def _tie_penalty(action: Action) -> float:
 # ---------------------------------------------------------------------------
 # Public result types (pinned API — see the M4 brief)
 # ---------------------------------------------------------------------------
+
+
+class SearchCancelled(Exception):
+    """Raised by `Solver.evaluate` when its `cancel` event is set mid-search."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -377,6 +382,11 @@ class Solver:
         # one; see the milestone report's before/after numbers.
         self._key_widths = widths_for(rules)
         self._nodes = 0
+        # `evaluate(cancel=...)`'s event, per thread: a stale search and its
+        # replacement share this solver, and a single attribute would let the
+        # newer call overwrite (then, in its `finally`, clear) the older one's
+        # event. Unset everywhere else, including the reload fixed point.
+        self._tls = threading.local()
         # Total node count across the most recent parallel reload sweep, for
         # the milestone's measurement harness (SPEC.md §7.7) — quantifies the
         # cross-key memo sharing lost by farming keys to separate worker
@@ -399,44 +409,52 @@ class Solver:
         """`P(player wins the round)` from `state` (SPEC.md §7.1)."""
         return self._expectimax(state, self._memo, self.reload_value, count_nodes=True)[0]
 
-    def evaluate(self, state: GameState) -> SearchResult:
+    def evaluate(
+        self, state: GameState, cancel: threading.Event | None = None
+    ) -> SearchResult:
         """`value(state)` plus the root's ranked children (SPEC.md §7.1, §8).
 
         `children` is populated only at a live player decision node — empty
         at a terminal state, a reload boundary, or a Dealer node, per the
         pinned `SearchResult.children` contract.
         """
-        state = state.canonical()
-        nodes_before = self._nodes
-        val, cap = self._expectimax(state, self._memo, self.reload_value, count_nodes=True)
+        self._tls.cancel = cancel
+        try:
+            state = state.canonical()
+            nodes_before = self._nodes
+            val, cap = self._expectimax(state, self._memo, self.reload_value, count_nodes=True)
 
-        children: tuple[ChildValue, ...] = ()
-        if state.winner() is None and not state.chamber.is_empty and state.turn is Player.PLAYER:
-            actions = legal_actions(state, self.rules)
-            assert actions, "player node with no legal actions (a shot is always available)"
-            scored: list[tuple[Action, float]] = []
-            for action in actions:
-                v = 0.0
-                for weight, successor in apply(state, action, self.rules):
-                    cv, _ = self._expectimax(
-                        successor, self._memo, self.reload_value, count_nodes=True
-                    )
-                    v += weight * cv
-                scored.append((action, v))
-            best_value = max(v for _, v in scored)
-            # On an exact tie prefer the move that risks nothing: shoot the
-            # opponent, then shoot self, then any item use; a wasted
-            # Adrenaline is worst. The penalties sit below the 1e-9 tie
-            # tolerance and far above float noise (~1e-16); values are untouched.
-            # Remaining ties keep `legal_actions` order (stable sort).
-            ranked = sorted(scored, key=lambda pair: pair[1] - _tie_penalty(pair[0]), reverse=True)
-            children = tuple(
-                ChildValue(action=a, value=v, wasted=v < best_value - _WASTE_EPSILON)
-                for a, v in ranked
-            )
+            children: tuple[ChildValue, ...] = ()
+            if state.winner() is None and not state.chamber.is_empty and state.turn is Player.PLAYER:
+                actions = legal_actions(state, self.rules)
+                assert actions, "player node with no legal actions (shot always available)"
+                scored: list[tuple[Action, float]] = []
+                for action in actions:
+                    v = 0.0
+                    for weight, successor in apply(state, action, self.rules):
+                        cv, _ = self._expectimax(
+                            successor, self._memo, self.reload_value, count_nodes=True
+                        )
+                        v += weight * cv
+                    scored.append((action, v))
+                best_value = max(v for _, v in scored)
+                # On an exact tie prefer the move that risks nothing: shoot the
+                # opponent, then shoot self, then any item use; a wasted
+                # Adrenaline is worst. The penalties sit below the 1e-9 tie
+                # tolerance and far above float noise (~1e-16); values are untouched.
+                # Remaining ties keep `legal_actions` order (stable sort).
+                ranked = sorted(
+                    scored, key=lambda pair: pair[1] - _tie_penalty(pair[0]), reverse=True
+                )
+                children = tuple(
+                    ChildValue(action=a, value=v, wasted=v < best_value - _WASTE_EPSILON)
+                    for a, v in ranked
+                )
 
-        nodes = self._nodes - nodes_before
-        return SearchResult(value=val, children=children, nodes=nodes, cap_reached=cap)
+            nodes = self._nodes - nodes_before
+            return SearchResult(value=val, children=children, nodes=nodes, cap_reached=cap)
+        finally:
+            self._tls.cancel = None
 
     def has_cached_reload_table(self) -> bool:
         """Whether a valid reload table is already available, without building one.
@@ -530,6 +548,11 @@ class Solver:
         if cached is not None:
             return cached
 
+        # Checked only on a memo miss. Memo entries are written only after a
+        # subtree completes, so a cancelled run leaves the memo valid.
+        cancel = getattr(self._tls, "cancel", None)
+        if cancel is not None and cancel.is_set():
+            raise SearchCancelled
         if count_nodes:
             self._nodes += 1
 

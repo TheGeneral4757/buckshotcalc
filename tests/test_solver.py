@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import dataclasses
 import random
+import threading
 
 import pytest
 
 from buckshotcalc.engine.actions import Action, ActionKind
 from buckshotcalc.engine.dealer import dealer_step
 from buckshotcalc.engine.rules import Rules, default_rules, load_rules
-from buckshotcalc.engine.solver import Solver, _aitken_next, _shell_configs
+from buckshotcalc.engine.solver import SearchCancelled, Solver, _aitken_next, _shell_configs
 from buckshotcalc.engine.state import (
     ChamberState,
     GameMode,
@@ -1131,3 +1132,46 @@ def test_noop_cigarettes_at_max_hp_is_not_the_top_pick():
     )
     top = solver.evaluate(state).children[0].action
     assert not (top.kind is ActionKind.USE and top.item is Item.CIGARETTES)
+
+
+# ---------------------------------------------------------------------------
+# Cancellation
+# ---------------------------------------------------------------------------
+
+
+def _cancel_state() -> GameState:
+    return _state(2, 2, hp=(3, 3), turn=Player.PLAYER, items=(_items(beer=1), ItemCounts.empty()))
+
+
+def test_preset_cancel_event_raises():
+    cancel = threading.Event()
+    cancel.set()
+    with pytest.raises(SearchCancelled):
+        _stub_solver().evaluate(_cancel_state(), cancel)
+
+
+def test_cancelled_search_leaves_a_valid_memo():
+    state = _cancel_state()
+    solver = _stub_solver()
+    cancel = threading.Event()
+    real = solver.reload_value
+    calls = 0
+
+    def trip(*args, **kw):
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            cancel.set()
+        return real(*args, **kw)
+
+    solver.reload_value = trip
+    with pytest.raises(SearchCancelled):
+        solver.evaluate(state, cancel)
+    assert calls >= 3 and solver._memo  # cancelled partway, not before or after
+    solver.reload_value = real
+    fresh = solver.evaluate(state)
+    expected = _stub_solver().evaluate(state)
+    assert fresh.value == expected.value
+    assert [(c.action, c.value) for c in fresh.children] == [
+        (c.action, c.value) for c in expected.children
+    ]
