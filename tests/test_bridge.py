@@ -262,6 +262,14 @@ def test_replay_recorded_game():
     assert firsts == []
 
 
+@pytest.mark.parametrize("name", ["bridge_bot_run2", "bridge_bot_run3"])
+def test_replay_more_recorded_games(name):
+    # Recorded after the bot stopped using items out of turn: whole rounds, with steals and phones.
+    lines = (FIXTURE.parent / f"{name}.jsonl").read_text().splitlines()
+    res, firsts = _replay(lines)
+    assert len(res) == len(lines) and firsts == []
+
+
 def test_replay_from_the_last_clean_load_never_pauses():
     lines = FIXTURE.read_text().splitlines()
     start = next(i for i, ln in enumerate(lines) if '"seq":81,' in ln.replace(" ", ""))
@@ -295,3 +303,10 @@ def test_serve_acks_hello_and_records(tmp_path):
 
     ack = asyncio.run(run())
     assert ack["ev"] == "hello_ack" and ack["ok"] and rec.read_text() == line
+
+
+def test_shot_on_an_empty_chamber_pauses_instead_of_raising():
+    s, bs = setup(live=0, blank=1)
+    apply_event(s, ev("shot", actor="player", target="self", shell="blank", damage=1), bs)
+    res = apply_event(s, ev("shot", actor="player", target="self", shell="blank", damage=1), bs)
+    assert bs.paused and res.status.startswith("bridge paused")

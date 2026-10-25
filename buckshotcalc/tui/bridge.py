@@ -168,7 +168,7 @@ def apply_event(session: Session, event: dict, bs: BridgeState) -> Result:
         bs.last_seq = seq
     try:
         return _dispatch(session, event, bs, ev)
-    except (SessionError, KeyError, ValueError, TypeError, AssertionError) as exc:
+    except (SessionError, KeyError, ValueError, TypeError, AssertionError, IndexError) as exc:
         return _pause(bs, f"seq {event.get('seq')} {ev}: {exc}")
 
 
