@@ -431,6 +431,12 @@ build is estimated at ~8 min per sweep. The §12.1 harness is single-core at
 | d | Warm start from a converged 4-sample table (item 12) | yes, by less than the tolerance | 25–30% |
 | e | §12.1 positions spread over every core | different random stream, still deterministic | ~38 min → ~3–4 min per mode |
 
+Measured 2026-10-25, a and b together (BASE, 64 samples, PyPy, after the
+2026-10-25 rules corrections): 9 sweeps, 11 min 05 s, ~71 s per sweep
+(was ~90 s), peak RSS 583 MB. Each sweep's only progress line reads
+"1/29 keys 72s in", printed just before the sweep ends: either the progress
+counter is wrong or one key dominates the sweep. Unchecked. c, d unbuilt.
+
 The operator also asked for the build's ETA output to be a tidy scrolling
 log: aligned columns, one row per sweep, timestamps and a wall-clock ETA.
 That makes it a cleaner CLI, not a TUI.

@@ -103,7 +103,7 @@ raising" is not a test. Mark Monte Carlo and reload-fixed-point tests `slow`.
 
 SPEC.md §15 lists the open ones. Each is a question about the *game*, and each is a
 `rules.toml` edit rather than a code change. If implementation surfaces a
-fourteenth, add it there rather than deciding it in code.
+new one, add it there rather than deciding it in code.
 
 Engineering decisions are different: they are ours, they have measurable
 tradeoffs, and they go in [`docs/decisions-pending.md`](docs/decisions-pending.md)
