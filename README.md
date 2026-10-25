@@ -25,8 +25,8 @@ buckshotcalc                                            # launch the TUI
 Or from source:
 
 ```bash
-git clone https://github.com/thestrongest/BuckshotCalc
-cd BuckshotCalc
+git clone https://github.com/TheGeneral4757/buckshotcalc
+cd buckshotcalc
 python -m venv .venv && .venv/bin/pip install -e ".[dev]"
 .venv/bin/python -m buckshotcalc.tui.app
 ```
@@ -39,8 +39,10 @@ See below.
 ## Status
 
 v1 is feature-complete: solver, Dealer policy, TUI, Monte Carlo harness,
-agreement corpus, item-value tables. The full-scale acceptance run
-(SPEC.md §12.1) has not been executed yet, and the open engineering
+agreement corpus, item-value tables, and a live bridge from the game. The
+full-scale acceptance run (SPEC.md §12.1) passes in both modes (worst error
+0.0031 against a 0.01 gate, 100 positions x 100k trials). Rules were
+re-audited against the game's code on 2026-10-25. Open engineering
 decisions are tracked in
 [`docs/decisions-pending.md`](docs/decisions-pending.md).
 
@@ -49,6 +51,18 @@ decisions are tracked in
 - [`rules.toml`](buckshotcalc/rules.toml) — authoritative game constants, each
   with a confidence level. The solver is only as correct as this file.
 
+## Live with the game (optional)
+
+Instead of typing every event, a game mod can feed the TUI as you play
+(Double or Nothing only). It sends only what you can see on screen.
+
+1. Install the [BRMLNeo](https://github.com/MSLaFaver/BRMLNeo) mod loader into a copy of the game folder.
+2. Start the calc first: `.venv/bin/python -m buckshotcalc.tui.app` (add `--record round.jsonl` to save the game).
+3. Run `bridge/play.sh <game folder>`: it installs the bridge mod, rebuilds the loader's hook pack (a few minutes) and launches the game.
+4. The TUI shows "live from the game". If the game and the calc ever disagree it pauses and says what differs; `ctrl+g` takes the game's numbers.
+
+Details: [`bridge/README.md`](bridge/README.md), contract: [`docs/live-bridge.md`](docs/live-bridge.md).
+
 ## Building the reload table, and running a simulation
 
 The reload fixed point (SPEC.md §7.4) is the expensive part. Build it once —
@@ -56,10 +70,10 @@ it is cached to disk under `~/.cache/buckshotcalc/`, keyed by the rules
 fingerprint, so this is paid per `rules.toml`, not per run:
 
 ```bash
-# ~2.4 h under CPython
+# about 1 h under CPython (estimate)
 .venv/bin/python -m buckshotcalc.sim.reload_bench build --game-mode don
 
-# ~1 h under PyPy (2.5x measured, identical results, no code change)
+# about 26 min under PyPy on 16 cores (measured; identical results)
 PYTHONPATH=$PWD pypy3 -m buckshotcalc.sim.reload_bench build --game-mode don
 ```
 
