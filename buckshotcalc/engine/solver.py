@@ -425,7 +425,11 @@ class Solver:
             val, cap = self._expectimax(state, self._memo, self.reload_value, count_nodes=True)
 
             children: tuple[ChildValue, ...] = ()
-            if state.winner() is None and not state.chamber.is_empty and state.turn is Player.PLAYER:
+            if (
+                state.winner() is None
+                and not state.chamber.is_empty
+                and state.turn is Player.PLAYER
+            ):
                 actions = legal_actions(state, self.rules)
                 assert actions, "player node with no legal actions (shot always available)"
                 scored: list[tuple[Action, float]] = []
