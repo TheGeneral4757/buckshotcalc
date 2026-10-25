@@ -290,6 +290,22 @@ def test_use_burner_phone_resolves_uniform_random_slot_index_gt_0():
         assert resolved in ([1], [2], [3])
 
 
+def test_player_burner_phone_clamps_index_7_to_6_with_eight_shells():
+    """BurnerPhone.gd:14-16: raw 7 -> 6, so slot 6 gets 2/7 and slot 7 is never revealed."""
+    items = (ItemCounts.of(burner_phone=1), ItemCounts.empty())
+    state = make_state((None,) * 8, unknown_live=4, unknown_blank=4, items=items)
+    outcomes = apply(state, Action(ActionKind.USE, Item.BURNER_PHONE), RULES)
+    assert sum(w for w, _ in outcomes) == pytest.approx(1.0)
+    by_slot: dict[int, float] = {}
+    for weight, result in outcomes:
+        (slot,) = [i for i, s in enumerate(result.chamber.slots) if s is not None]
+        by_slot[slot] = by_slot.get(slot, 0.0) + weight
+    assert 7 not in by_slot
+    assert by_slot[6] == pytest.approx(2 / 7)
+    for slot in range(1, 6):
+        assert by_slot[slot] == pytest.approx(1 / 7)
+
+
 # ---------------------------------------------------------------------------
 # Inverter (SPEC.md §5.2) — the subtle case
 # ---------------------------------------------------------------------------

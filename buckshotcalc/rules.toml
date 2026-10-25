@@ -114,6 +114,13 @@ retains_turn = true
 [items.burner_phone]
 reveals_future_shell = true            # VERIFIED - never the chambered shell
 excludes_slot = 0                      # VERIFIED
+# VERIFIED (_ref/buckshotroulette BurnerPhone.gd:14-16): the PLAYER's phone draws
+# randindex = randi_range(1, len-1) and then `if (randindex == 8 or randindex == 7):
+# randindex -= 1`, so any drawn index >= 7 is shifted down by one. With at most 8
+# shells that is 7 -> 6: slot 6 is twice as likely as slots 1..5 and slot 7 is never
+# revealed once 8 shells remain. The Dealer's phone is uniform apart from 8 -> 7
+# (DealerIntelligence.gd:187-190) and is NOT affected by this key (decisions-pending 10).
+player_index_decrement_from = 7
 stacks = true                          # VERIFIED - multiple phones reveal more
 # VERIFIED: the phone's recorded targets are held alongside the chamber and are
 # dropped in lockstep with the chamber, i.e. index is RELATIVE to the

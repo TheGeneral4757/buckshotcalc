@@ -371,6 +371,16 @@ proposes for the Inverter/TUI case), or measure several fixed choices against
 Monte Carlo and pick the closest — are both real options, neither attempted.
 
 
+**Audit confirmation (decompile re-read):** the game's Dealer phone really is
+uniform over `1..len-1` (`DealerIntelligence.gd:187-190`:
+`randi_range(1, len - 1)`, with only `8 -> 7` clamped, which a chamber of at
+most 8 shells can never reach). Unlike the *player's* phone
+(`BurnerPhone.gd:14-16`, which also shifts 7 -> 6 and is now modelled in
+`actions._use_burner_phone` via `burner_phone.player_index_decrement_from`),
+there is no non-uniformity to model here. The fixed index-1 choice is
+therefore still purely our approximation of a uniform private draw; this
+decision stays open and unchanged.
+
 ## 12. Warm-starting the fixed point from a cheaper table — unbuilt
 
 **Status: approved for implementation by the operator, 2026-10-24, as part

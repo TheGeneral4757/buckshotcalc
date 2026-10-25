@@ -123,6 +123,7 @@ def test_item_semantics_match_file():
     assert rules.item_semantics.expired_medicine.harm == 1
     assert rules.item_semantics.expired_medicine.heal_probability == 0.5
     assert rules.item_semantics.burner_phone.excludes_slot == 0
+    assert rules.item_semantics.burner_phone.player_index_decrement_from == 7
     assert rules.item_semantics.inverter.resolves_slot_on_use is True
     assert rules.item_semantics.remote.min_players == 3
 

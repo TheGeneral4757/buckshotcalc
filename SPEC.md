@@ -370,7 +370,7 @@ pool.** This single mechanism covers every information item:
 | Item | Resolution |
 |---|---|
 | Magnifying Glass | Chance node on slot 0. LIVE with `p = unknown_live/total`, else BLANK. Pool decrements for the resolved type |
-| Burner Phone | Identical, on a uniformly random unresolved slot with index > 0 |
+| Burner Phone (player's) | Reveals slot `i` drawn uniformly from `1..len-1`, then shifted down by one when `i >= burner_phone.player_index_decrement_from` (7), so with 8 shells slot 6 has weight 2/7 and slot 7 never. `VERIFIED`, `BurnerPhone.gd:14-16`. A draw on an already-resolved slot is a no-op branch. The Dealer's phone is uniform in the game (`DealerIntelligence.gd:187-190`) and is modelled in `dealer.py` |
 | Beer | Resolves slot 0 (it is revealed as it ejects), then pops it |
 | Inverter | See §5.2 |
 
@@ -995,7 +995,10 @@ change.
    phone's recorded targets are dropped in lockstep with the
    chamber on every eject, i.e. indices are relative and shift on ejection
    exactly as assumed. §5's sequence model handles this correctly.
-   *Impact: low — only when combining phone with beer.*
+   *Impact: low — only when combining phone with beer.* The **player's**
+   phone is additionally non-uniform: `BurnerPhone.gd:14-16` shifts a drawn
+   index of 7 (or 8) down by one (`burner_phone.player_index_decrement_from`),
+   so slot 6 is twice as likely and slot 7 never appears. `VERIFIED`.
 5. **Adrenaline chain depth** — the cap (default 6) is ours, not the game's.
    Verify no real position legitimately exceeds it. *Impact: low.*
 6. **Multiplayer parameters** — health totals, shell counts, item dealing, and

@@ -116,6 +116,7 @@ class ExpiredMedicineConfig:
 class BurnerPhoneConfig:
     reveals_future_shell: bool
     excludes_slot: int
+    player_index_decrement_from: int
     stacks: bool
     index_is_relative: bool
     retains_turn: bool
@@ -540,6 +541,7 @@ _ITEM_SEMANTIC_SCHEMAS: dict[str, tuple[dict[str, type], type]] = {
         {
             "reveals_future_shell": bool,
             "excludes_slot": int,
+            "player_index_decrement_from": int,
             "stacks": bool,
             "index_is_relative": bool,
             "retains_turn": bool,
