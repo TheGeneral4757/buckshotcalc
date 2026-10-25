@@ -147,14 +147,13 @@ Every message has `v` (protocol version, integer, now 1) and `ev`. `seq` (intege
 | `sync` | `hp:[p,d], max_hp, cuffed:[p,d], sawed, damage, left, turn, items:{player:{...},dealer:{...}}, hp_hidden:[p,d]` | After every `turn`. `left` = shells remaining (count only). `hp_hidden` = `wireIsCut_*`. The adapter compares it to `Session.state`. |
 | `end` | `who` (the side that reached 0 HP) | Once per round (the game calls `OutOfHealth` twice for a dealer death; the mod dedupes). |
 | `gap` | `dropped` | Events were dropped while the calc was not connected or not reading. |
-| `shown` | `upto` | Probe 0.3.0. Sent after an animated hook (shoot, kill, eject, beer, item, glass, phone, medicine, spawn) returns: the player has now seen every event up to seq `upto` (the newest `seq` sent so far). It has its own `seq` like any message. `hello` carries `shown:true` when the mod sends these. |
 
 Dropped from the earlier draft: `bye`; the dealer rack order (E18); adrenaline-expired (E19). `ev` is the discriminator (the test listener checks `v` and `ev`).
 
 Example (from a real headless run):
 
 ```
-{"v":1,"ev":"hello","seq":1,"t":3100,"probe":"0.3.0","godot":"4.1","game_ver":"0.0.0","mode":"endless","shown":true,"scripts_sha":"7482...","scripts":{"RoundManager.gd":"4b7a...","ItemInteraction.gd":"1f02..."}}
+{"v":1,"ev":"hello","seq":1,"t":3100,"probe":"0.2.0","godot":"4.1","game_ver":"0.0.0","mode":"endless","scripts_sha":"7482...","scripts":{"RoundManager.gd":"4b7a...","ItemInteraction.gd":"1f02..."}}
 {"v":1,"ev":"load","seq":2,"t":7911,"kind":"new_round","live":4,"blank":4,"hp":[3,3],"max_hp":3,"items":{"player":{"burner phone":1,"cigarettes":1},"dealer":{"handcuffs":1,"handsaw":1}},"first_turn":"player"}
 {"v":1,"ev":"shot","seq":3,"t":8258,"actor":"player","target":"self","shell":"blank","damage":1}
 {"v":1,"ev":"phone","seq":7,"t":8583,"slot":6,"shell":"blank"}
@@ -168,7 +167,7 @@ Adapter ordering rules (short):
 2. `item` for beer, glass, phone, medicine, or a stolen version of those waits for its outcome event (`eject`, `glass`, `phone`, `medicine`) before calling `Session`.
 3. A `sync` that disagrees with `Session.state` on hp, cuffs, saw, turn or items is shown as a banner, with a one-key "apply" that calls the matching `edit_*`.
 4. The adapter never calls `edit_chamber` or `edit_dealer_knows`.
-5. Display gating: events still apply at once and the solver starts at once, but the screen keeps showing the last released state until the matching `shown` arrives (`BridgeState.unshown_seq`). A `shown` with `upto` >= the unshown seq releases it; an older `upto` does not. If `shown` never arrives, the display releases after `GATE_TIMEOUT` (6.0 s). Gating is on only when `hello` has `shown:true`, so old mods and recorded fixtures never gate. `shown` is not a game event: it changes no session state and does not touch the status line.
+5. Display gating (calc only, no extra messages): events apply and the solver starts at once, but the screen keeps the last released state until each event would be visible: arrival time + `timing.reveal_offset(event)` * `timing.REVEAL_SCALE` (offset table and ASSUMED entries in `buckshotcalc/tui/timing.py`; scale 0 turns gating off). The gate is the latest pending release time, so a later event extends it. Events without `seq` never gate. The mod`s `t` (ms) on every message is for calibrating the offsets from a `--record` file.
 
 ## 7. Probe fixes (all done in `Calc-Probe` 0.2.0, 2026-10-25)
 

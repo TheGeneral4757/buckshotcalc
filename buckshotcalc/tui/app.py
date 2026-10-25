@@ -176,9 +176,9 @@ class BuckshotApp(App[None]):
 
         self._result: SearchResult | None = None
         self._solving = False
-        # What the screen shows while the bridge waits for `shown`: (state, result, solving).
+        # What the screen shows until the reveal time: (state, result, solving).
         self._snap: tuple | None = None
-        self._shown_only = False
+        self._gated_view = False
         self._solve_cancel: threading.Event | None = None
         self._reload_table_missing = False
         # ctrl+t's background build (decision 5): the tracker exists only while it runs.
@@ -220,13 +220,11 @@ class BuckshotApp(App[None]):
         def handle(event: dict) -> bridge.Result:
             res = bridge.apply_event(self.session, event, self._bridge)
             self._bridge.status = res.status
-            self._shown_only = res.shown
             return res
 
         def changed() -> None:
             self._refresh()
-            if not self._shown_only:
-                self._request_solve()
+            self._request_solve()
 
         try:
             await bridge.serve(handle, changed, record=self._record)
@@ -235,10 +233,8 @@ class BuckshotApp(App[None]):
             self._refresh()
 
     def _gate_tick(self) -> None:
-        """Timeout fallback: show the live state if `shown` never arrived."""
-        gated = self._bridge.unshown_seq is not None
-        if gated and bridge.display_released(self._bridge, time.monotonic()):
-            self._bridge.unshown_seq = None
+        """Show the live state once the reveal time passes."""
+        if self._gated_view and bridge.display_released(self._bridge, time.monotonic()):
             self._refresh()
 
     def _accept_game_state(self) -> None:
@@ -249,7 +245,10 @@ class BuckshotApp(App[None]):
 
     def _view_model(self) -> panels.DashboardViewModel:
         setup = replace(self._setup, focus=self._setup.focus if self._setup_focus else -1)
-        if not bridge.display_released(self._bridge, time.monotonic()) and self._snap:
+        self._gated_view = (
+            not bridge.display_released(self._bridge, time.monotonic()) and self._snap is not None
+        )
+        if self._gated_view:
             state, result, solving = self._snap
         else:
             state, result, solving = self.session.state, self._result, self._solving
