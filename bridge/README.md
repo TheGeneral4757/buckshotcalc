@@ -13,4 +13,5 @@ Live link from the game to the calc (contract: `docs/live-bridge.md`).
 Game folder defaults to `~/GitHub/_ref/br-test/game`; override with `BR_GAME` or `play.sh <dir>`.
 Needs the [BRMLNeo](https://github.com/MSLaFaver/BRMLNeo) mod loader installed in that game folder.
 
-Play: start `.venv/bin/python -m buckshotcalc.tui.app`, then `bridge/play.sh`.
+Play: `./start.sh` at the repo root (`--steam` for the Steam install) does all of it.
+`play.sh` rebuilds the loader's hook pack only when the mod or the game binary changed.

@@ -56,10 +56,19 @@ decisions are tracked in
 Instead of typing every event, a game mod can feed the TUI as you play
 (Double or Nothing only). It sends only what you can see on screen.
 
-1. Install the [BRMLNeo](https://github.com/MSLaFaver/BRMLNeo) mod loader into a copy of the game folder.
-2. Start the calc first: `.venv/bin/python -m buckshotcalc.tui.app` (add `--record round.jsonl` to save the game).
-3. Run `bridge/play.sh <game folder>`: it installs the bridge mod, rebuilds the loader's hook pack (a few minutes) and launches the game.
-4. The TUI shows "live from the game". If the game and the calc ever disagree it pauses and says what differs; `ctrl+g` takes the game's numbers.
+```bash
+./start.sh            # the calc + the game (test copy), live
+./start.sh --steam    # the same with your Steam install
+./start.sh --calc-only   # just the calc, type events by hand
+./start.sh --help     # everything else (--build, --record, --uninstall)
+```
+
+The first run sets up `.venv` and installs the
+[BRMLNeo](https://github.com/MSLaFaver/BRMLNeo) mod loader and the bridge mod
+into the game folder (`--uninstall` takes them out again). Each game's events
+are saved under `temp/games/`. The TUI shows "live from the game"; if the game
+and the calc ever disagree it pauses and says what differs, and `ctrl+g` takes
+the game's numbers.
 
 Details: [`bridge/README.md`](bridge/README.md), contract: [`docs/live-bridge.md`](docs/live-bridge.md).
 
