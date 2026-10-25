@@ -83,6 +83,8 @@ class DashboardViewModel:
     result: SearchResult | None  # None while no solve has completed yet
     solving: bool  # a background solve is currently outstanding
     reload_table_missing: bool  # SPEC.md §7.7 hazard — see app.py
+    reload_build: str | None = None  # progress sentence while ctrl+t's build runs (decision 5)
+    reload_build_stopping: bool = False  # ctrl+t pressed again; waiting on the step in flight
     degraded: str | None = None  # SPEC.md §15.16(b): belief is a mixture; P(win) suppressed
     log: tuple[str, ...] = ()  # `Session.log` tail, oldest first
     prompt: str = ""  # the outstanding question, phrased as a sentence
@@ -245,6 +247,8 @@ def _headline_number(vm: DashboardViewModel) -> tuple[str, str]:
     """`(text-for-the-big-numeral, plain-language caption)`."""
     if vm.degraded is not None:
         return ("?", "the shell count is uncertain — see the notice below")
+    if vm.reload_table_missing and vm.reload_build is not None:
+        return ("?", "no answer yet: the reload table is being built")
     if vm.reload_table_missing:
         return ("?", "no answer yet: the reload table has not been built")
     if vm.result is None:
@@ -306,6 +310,8 @@ def _banner(vm: DashboardViewModel) -> Panel:
         right.append(f"▶▶  {best}\n", style=f"bold {theme.RECOMMENDED}")
     elif vm.solving:
         right.append("working…\n", style=theme.WARNING)
+    elif vm.reload_table_missing and vm.reload_build is not None:
+        right.append("no recommendation until the table is built\n", style=theme.WARNING)
     else:
         right.append("no recommendation yet\n", style=theme.WARNING)
     right.append_text(_why_line(vm))
@@ -332,12 +338,27 @@ def _notices(vm: DashboardViewModel) -> list[Text]:
     out: list[Text] = []
     if vm.degraded is not None:
         out.append(Text(f"⚠ {vm.degraded}", style=theme.WARNING))
-    if vm.reload_table_missing:
+    if vm.reload_table_missing and vm.reload_build is not None:
+        # Words carry the state ("building", "stopping"); the colour only repeats it.
+        if vm.reload_build_stopping:
+            tail = "stopping after the step in flight…"
+        else:
+            tail = "ctrl+t stops it"
+        out.append(Text(f"⟳ building the reload table · {vm.reload_build}", style=theme.WARNING))
+        out.append(Text(f"  answers appear when it finishes · {tail}", style="dim"))
+    elif vm.reload_table_missing:
         out.append(
             Text(
                 "⚠ the reload table has not been built, so no number can be shown "
                 "for positions that reach a reload.",
                 style=theme.WARNING,
+            )
+        )
+        out.append(
+            Text(
+                "  press ctrl+t to build it in the background — it uses every core "
+                "and can take an hour or more; it is saved, so this happens once.",
+                style="dim",
             )
         )
     if vm.result is not None and vm.result.cap_reached:
@@ -646,6 +667,7 @@ _KEY_ROWS: tuple[tuple[str, str, str], ...] = (
     ("", "ctrl+l", "the gun was reloaded mid-round"),
     ("FIXING", "ctrl+z", "undo — it says what it undid"),
     ("", "esc", "back out of the question on screen"),
+    ("", "ctrl+t", "build the reload table (again to stop)"),
     ("", "ctrl+q", "quit"),
 )
 

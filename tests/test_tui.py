@@ -430,7 +430,7 @@ def test_every_key_the_app_dispatches_is_printed_on_the_dashboard():
         item_keys=letters, setup=SetupFields(live=3, blank=3, max_hp=4),
     ))
     for gesture in ("↑", "↓", "←", "→", "SHIFT+key", "space", "tab", "enter",
-                    "ctrl+z", "ctrl+l", "ctrl+q", "esc"):
+                    "ctrl+z", "ctrl+l", "ctrl+t", "ctrl+q", "esc"):
         assert gesture in text, f"the dashboard never mentions {gesture!r}"
     for item, letter in letters:
         name = analysis.item_display_name(item)
@@ -563,3 +563,165 @@ def test_degraded_belief_suppresses_the_win_probability():
     # introduces one nor a recommended action derived from it.
     assert "CHANCE YOU WIN" not in banner.upper()
     assert "no recommendation yet" in banner
+
+
+# ---------------------------------------------------------------------------
+# ctrl+t: the opt-in background reload-table build (decisions-pending item 5)
+# ---------------------------------------------------------------------------
+
+
+def _progress(phase, sweep, keys_done, elapsed_s, delta=None):
+    from buckshotcalc.engine.solver import ReloadProgress
+
+    return ReloadProgress(
+        phase=phase, sweep=sweep, sweeps_max=64, keys_done=keys_done, keys_total=29,
+        elapsed_s=elapsed_s, delta=delta, tolerance=1e-3,
+    )
+
+
+def test_reload_build_tracker_estimates_from_the_residual_decay():
+    """Two sweeps give the ratio; before that the time left is not known yet.
+
+    Hand-computed: residuals 0.4 then 0.1 give r = 0.25, so reaching 1e-3
+    takes log(1e-3 / 0.1) / log(0.25) = 3.32 more sweeps at 60 s each, which
+    is 199 s. Thirty seconds into the third sweep leaves 169 s, about 3 min.
+    """
+    from datetime import datetime
+
+    tracker = analysis.ReloadBuildTracker()
+    assert tracker.describe().startswith("starting")
+    tracker.update(_progress("key", 1, 10, 20.0))
+    assert "pass 1 · 10 of 29" in tracker.describe()
+    assert "not known yet" in tracker.describe()
+    tracker.update(_progress("sweep", 1, 29, 60.0, delta=0.4))
+    assert "pass 2 · 0 of 29" in tracker.describe(), "a finished sweep starts the next pass"
+    assert "not known yet" in tracker.describe(), "one residual is not a decay rate"
+    tracker.update(_progress("sweep", 2, 29, 120.0, delta=0.1))
+    tracker.update(_progress("key", 3, 14, 150.0))
+    assert abs(tracker.seconds_left() - 169.3) < 0.5
+    text = tracker.describe(now=datetime(2026, 10, 24, 11, 40))
+    assert "about 3 min left (done around 11:42)" in text
+
+
+def test_reload_build_tracker_refuses_to_guess_when_the_residual_rises():
+    tracker = analysis.ReloadBuildTracker()
+    tracker.update(_progress("sweep", 1, 29, 60.0, delta=0.1))
+    tracker.update(_progress("sweep", 2, 29, 120.0, delta=0.2))
+    assert tracker.seconds_left() is None
+
+
+def test_unbuilt_table_notice_offers_ctrl_t_in_monochrome():
+    state = _state(1, 1)
+    idle = _render_text(DashboardViewModel(
+        state=state, result=None, solving=False, reload_table_missing=True,
+    ))
+    assert "has not been built" in idle and "press ctrl+t to build it" in idle
+    building = _render_text(DashboardViewModel(
+        state=state, result=None, solving=False, reload_table_missing=True,
+        reload_build="pass 2 · 10 of 29 table entries done · time left not known yet",
+    ))
+    assert "BEING BUILT" in building, "the headline must say a build is under way"
+    assert "building the reload table · pass 2 · 10 of 29" in building
+    assert "ctrl+t stops it" in building
+    stopping = _render_text(DashboardViewModel(
+        state=state, result=None, solving=False, reload_table_missing=True,
+        reload_build="pass 2", reload_build_stopping=True,
+    ))
+    assert "stopping after the step in flight" in stopping
+
+
+def _app_with_fake_build(build):
+    """A `BuckshotApp` whose solver reports no table and builds with `build`.
+
+    Never touches the real precompute or the disk cache. `solves` records
+    every solve the app asks for, so the test can see one follow the build.
+    """
+    from buckshotcalc.tui.app import BuckshotApp
+
+    app = BuckshotApp()
+    built = {"done": False}
+    solves: list[int] = []
+    app.solver.has_cached_reload_table = lambda: built["done"]
+    app.solver.build_reload_table = lambda progress=None: build(progress, built)
+    app._request_solve = lambda: solves.append(1)
+    return app, solves
+
+
+def test_ctrl_t_builds_in_the_background_and_reports_progress():
+    import asyncio
+    import threading
+
+    release = threading.Event()
+
+    def build(progress, built):
+        progress(_progress("key", 1, 5, 3.0))
+        release.wait(5)
+        built["done"] = True
+
+    async def scenario():
+        app, solves = _app_with_fake_build(build)
+        async with app.run_test() as pilot:
+            await pilot.press("ctrl+t")
+            for _ in range(50):
+                await pilot.pause(0.02)
+                if app._build is not None and app._build._last is not None:
+                    break
+            during = app._view_model().reload_build
+            release.set()
+            for _ in range(50):
+                await pilot.pause(0.02)
+                if app._build is None:
+                    break
+            return during, app._build, app._status, len(solves)
+
+    during, after, status, solves = asyncio.run(scenario())
+    assert during is not None and "pass 1 · 5 of 29" in during
+    assert after is None
+    assert status == "reload table built and saved"
+    assert solves >= 1, "answers must be requested as soon as the table exists"
+
+
+def test_ctrl_t_again_stops_the_build_and_saves_nothing():
+    import asyncio
+    import time as _time
+
+    def build(progress, built):
+        deadline = _time.monotonic() + 5
+        while _time.monotonic() < deadline:  # raises once ctrl+t is pressed again
+            progress(_progress("key", 1, 1, 1.0))
+            _time.sleep(0.01)
+
+    async def scenario():
+        app, _ = _app_with_fake_build(build)
+        async with app.run_test() as pilot:
+            await pilot.press("ctrl+t")
+            await pilot.pause(0.05)
+            await pilot.press("ctrl+t")
+            for _ in range(100):
+                await pilot.pause(0.02)
+                if app._build is None:
+                    break
+            return app._build, app._status, app.solver.has_cached_reload_table()
+
+    after, status, cached = asyncio.run(scenario())
+    assert after is None
+    assert status == "reload-table build stopped — nothing was saved"
+    assert cached is False
+
+
+def test_ctrl_t_with_a_table_already_built_says_so():
+    import asyncio
+
+    from buckshotcalc.tui.app import BuckshotApp
+
+    async def scenario():
+        app = BuckshotApp()
+        app.solver.has_cached_reload_table = lambda: True
+        app._request_solve = lambda: None
+        async with app.run_test() as pilot:
+            await pilot.press("ctrl+t")
+            await pilot.pause()
+            return app._build, app._status
+
+    build, status = asyncio.run(scenario())
+    assert build is None and status == "the reload table is already built"

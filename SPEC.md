@@ -788,6 +788,7 @@ events §9 says are the failure mode that kills a tool like this.
 | `ctrl+l` | The gun was reloaded mid-round — health and items carry |
 | `ctrl+z` | Undo (unbounded history stack); the log says what it undid |
 | `esc` | Back out of the question on screen |
+| `ctrl+t` | Build the reload table in the background, or stop that build (opt-in, never automatic; `docs/decisions-pending.md` item 5) |
 | `ctrl+q` | Quit |
 
 Items own every bare letter, which is what allows the letters to be mnemonic

@@ -7,10 +7,12 @@ types; nothing here formats a colour or draws a box.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 
 from buckshotcalc.engine.actions import Action, ActionKind
-from buckshotcalc.engine.solver import SearchResult
+from buckshotcalc.engine.solver import ReloadProgress, SearchResult
 from buckshotcalc.engine.state import GameState, Item, Player, Shell
 
 
@@ -227,3 +229,73 @@ def build_item_key_map(items: tuple[Item, ...] = tuple(Item)) -> dict[Item, str]
         taken.add(letter)
         out[item] = letter
     return out
+
+
+def _fmt_minutes(seconds: float) -> str:
+    """`about 8 min` / `about 1 h 20 min` / `under a minute`: read across a desk."""
+    minutes = round(seconds / 60)
+    if minutes < 1:
+        return "under a minute"
+    if minutes < 60:
+        return f"about {minutes} min"
+    hours, minutes = divmod(minutes, 60)
+    return f"about {hours} h {minutes:02d} min"
+
+
+class ReloadBuildTracker:
+    """Turns the build's `ReloadProgress` events into one plain sentence (decision 5).
+
+    It estimates the time left the same way `sim/reload_bench.py`'s printer
+    does. Jacobi converges linearly (SPEC.md §7.7), so two consecutive
+    residuals give the decay ratio `r`, and then `sweeps_left = log(tol /
+    delta) / log(r)`. With fewer than two sweeps, or a residual that is not
+    falling, it says the time is not known yet rather than guessing.
+    Residuals reset when the `stage` changes, because a warm-start pass
+    converges on its own table.
+    """
+
+    def __init__(self) -> None:
+        self._last: ReloadProgress | None = None
+        self._stage = "main"
+        self._deltas: list[float] = []
+        self._sweep_end_s: list[float] = []
+
+    def update(self, event: ReloadProgress) -> None:
+        stage = getattr(event, "stage", "main")
+        if stage != self._stage:
+            self._stage, self._deltas, self._sweep_end_s = stage, [], []
+        if event.phase == "sweep" and event.delta is not None:
+            self._deltas.append(event.delta)
+            self._sweep_end_s.append(event.elapsed_s)
+        self._last = event
+
+    def seconds_left(self) -> float | None:
+        p = self._last
+        if p is None or len(self._deltas) < 2 or self._stage != "main":
+            return None
+        prev, cur = self._deltas[-2], self._deltas[-1]
+        if cur < p.tolerance:
+            return 0.0
+        if not 0 < cur < prev:
+            return None
+        sweeps = math.log(p.tolerance / cur) / math.log(cur / prev)
+        sweeps = min(sweeps, p.sweeps_max - len(self._deltas))
+        first = self._sweep_end_s[0]
+        per_sweep = (self._sweep_end_s[-1] - first) / (len(self._sweep_end_s) - 1) or first
+        into_this_sweep = p.elapsed_s - self._sweep_end_s[-1]
+        return max(0.0, sweeps * per_sweep - into_this_sweep)
+
+    def describe(self, now: datetime | None = None) -> str:
+        p = self._last
+        if p is None:
+            return "starting the reload-table build…"
+        where = "" if self._stage == "main" else f"{self._stage}: "
+        # A finished sweep means the next pass has started with nothing done yet.
+        done = 0 if p.phase == "sweep" else p.keys_done
+        sweep = p.sweep + 1 if p.phase == "sweep" else p.sweep
+        text = f"{where}pass {sweep} · {done} of {p.keys_total} table entries done"
+        left = self.seconds_left()
+        if left is None:
+            return text + " · time left not known yet"
+        finish = (now or datetime.now()) + timedelta(seconds=left)
+        return text + f" · {_fmt_minutes(left)} left (done around {finish:%H:%M})"

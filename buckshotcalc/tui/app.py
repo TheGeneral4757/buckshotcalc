@@ -49,14 +49,17 @@ never calls `Solver.evaluate`/`value` speculatively — `_solve` checks
 `Solver.has_cached_reload_table()` first, and if no table is cached it shows
 a persistent warning on the banner instead of attempting (and hanging on) a
 build. It does not auto-start a build in the background either: that would
-silently burn CPU for the length of a session with no operator consent, which
-is exactly the kind of engineering tradeoff SPEC.md §0.1 says belongs in
-`docs/decisions-pending.md`, not a silent default — see the entry there.
+silently burn CPU for the length of a session with no operator consent. The
+build is opt-in instead (docs/decisions-pending.md decision 5, re-decided
+2026-10-24). `ctrl+t` runs `Solver.build_reload_table` in a worker thread, the
+banner shows its progress, and answers appear when it finishes. Pressing
+`ctrl+t` again stops it, and a stopped build saves nothing.
 """
 
 from __future__ import annotations
 
 import asyncio
+import threading
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -83,6 +86,15 @@ from buckshotcalc.tui.session import Session, SessionError
 #: belong to items and a modal prompt that borrows one is exactly the "this
 #: key means two things" problem the redesign removed.
 _LEFT_RIGHT_SHELL = {"left": Shell.BLANK, "right": Shell.LIVE}
+
+class _BuildStopped(Exception):
+    """Raised from the build's progress callback to stop it (decision 5).
+
+    The engine guarantees that an exception from `progress` propagates, stops
+    the worker pool and writes no cache, so this is the whole cancellation
+    mechanism. It takes effect at the next progress event, not instantly.
+    """
+
 
 #: How many log lines the (deliberately tall) history box shows.
 _LOG_LINES = 12
@@ -154,6 +166,9 @@ class BuckshotApp(App[None]):
         self._result: SearchResult | None = None
         self._solving = False
         self._reload_table_missing = False
+        # ctrl+t's background build (decision 5): the tracker exists only while it runs.
+        self._build: analysis.ReloadBuildTracker | None = None
+        self._build_cancel = threading.Event()
         self._round_number = 1
         self._pending: _Pending | None = None
         self._status: str = ""
@@ -188,6 +203,8 @@ class BuckshotApp(App[None]):
             result=self._result,
             solving=self._solving,
             reload_table_missing=self._reload_table_missing,
+            reload_build=self._build.describe() if self._build is not None else None,
+            reload_build_stopping=self._build_cancel.is_set(),
             degraded=self.session.degraded,
             log=self.session.recent_log(_LOG_LINES),
             prompt=self._pending.prompt if self._pending is not None else "",
@@ -226,6 +243,43 @@ class BuckshotApp(App[None]):
         if state == self.session.state:
             self._result = result
             self._solving = False
+            self._refresh()
+
+    def _toggle_reload_build(self) -> None:
+        """`ctrl+t` — build the reload table in the background, or stop that build."""
+        if self._build is not None:
+            self._build_cancel.set()
+            return
+        if self.solver.has_cached_reload_table():
+            self._status = "the reload table is already built"
+            return
+        self._build = analysis.ReloadBuildTracker()
+        self._build_cancel.clear()
+        self.run_worker(self._build_reload_table(), group="reload-build")
+
+    async def _build_reload_table(self) -> None:
+        def progress(event) -> None:
+            if self._build_cancel.is_set():
+                raise _BuildStopped
+            self.call_from_thread(self._on_build_progress, event)
+
+        try:
+            await asyncio.to_thread(self.solver.build_reload_table, progress)
+        except _BuildStopped:
+            self._status = "reload-table build stopped — nothing was saved"
+        except Exception as exc:  # a failed build must not take the session down with it
+            self._status = f"reload-table build failed: {exc}"
+        else:
+            self._status = "reload table built and saved"
+        finally:
+            self._build = None
+            self._build_cancel.clear()
+        self._refresh()
+        self._request_solve()
+
+    def _on_build_progress(self, event) -> None:
+        if self._build is not None:
+            self._build.update(event)
             self._refresh()
 
     # -- input dispatch -----------------------------------------------------
@@ -279,7 +333,11 @@ class BuckshotApp(App[None]):
         if key == "ctrl+l":
             self._reload_gun()
             return
+        if key == "ctrl+t":
+            self._toggle_reload_build()
+            return
         if key == "ctrl+q":
+            self._build_cancel.set()  # a running build stops at its next step
             self.exit()
             return
         if char is not None and char.isalpha():
