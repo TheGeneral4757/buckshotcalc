@@ -435,7 +435,29 @@ Measured 2026-10-25, a and b together (BASE, 64 samples, PyPy, after the
 2026-10-25 rules corrections): 9 sweeps, 11 min 05 s, ~71 s per sweep
 (was ~90 s), peak RSS 583 MB. Each sweep's only progress line reads
 "1/29 keys 72s in", printed just before the sweep ends: either the progress
-counter is wrong or one key dominates the sweep. Unchecked. c, d unbuilt.
+counter is wrong or one key dominates the sweep. Checked 2026-10-25: neither.
+Tasks are heaviest-first across all keys, so every key's lightest shell config
+runs last and the keys all complete in one burst at the sweep's end. The
+counter now counts finished tasks (scaled to keys), one event per task.
+
+c and d landed 2026-10-25 behind `solver.reload_aitken` and
+`solver.reload_warm_start_samples` (both default on; the coarse table caches as
+`<fingerprint>+samplesN`). Small-scale main-sweep counts (SMALL_OVERRIDES,
+tolerance 1e-3, serial; the warm start's own coarse sweeps cost 1/4 to 1/8 of a
+sweep each at 2 samples):
+
+| draw samples | plain | Aitken | warm start (2) | both |
+|---|---|---|---|---|
+| 4 | 12 | 12 | 11 | 8 |
+| 8 | 13 | 12 | 12 | 10 |
+| 16 | 11 | 10 | 10 | 8 |
+
+Every variant lands within the tolerance of the fully converged table. The
+gain is smaller than the 30-40% / 25-30% estimates above: Aitken only fires
+once two residual ratios agree (the early sweeps are not yet linear), and
+with a 1e-3 tolerance the plain run is already close to done when it does.
+Full-scale numbers are for the operator's run. Toggling either key changes the
+`rules.toml` bytes, hence the fingerprint and so the item-draw seed.
 
 The operator also asked for the build's ETA output to be a tidy scrolling
 log: aligned columns, one row per sweep, timestamps and a wall-clock ETA.

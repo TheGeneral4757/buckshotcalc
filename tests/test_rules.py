@@ -225,6 +225,8 @@ def test_turns_round_solver_fields_match_file():
     assert rules.solver.reload_item_draw_samples == 64
     assert rules.solver.reload_max_iterations == 64
     assert rules.solver.reload_workers == -1
+    assert rules.solver.reload_aitken is True
+    assert rules.solver.reload_warm_start_samples == 4
 
 
 # ---------------------------------------------------------------------------

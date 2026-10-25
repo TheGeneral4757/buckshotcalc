@@ -320,3 +320,15 @@ reload_max_iterations = 64             # hard stop if the fixed point misbehaves
 # a one-time offline precompute whose result is cached to disk, not
 # interactive work sharing the machine with anything latency-sensitive.
 reload_workers = -1
+
+# Aitken (delta-squared) extrapolation of the sweep's linearly converging
+# residual (7.7, docs/decisions-pending.md 13c): stops in fewer sweeps. The
+# stop test is still the true residual of a plain sweep, so the table lands
+# within the tolerance of the plain iteration. false = plain iteration.
+reload_aitken = true
+
+# Warm start (docs/decisions-pending.md 12 / 13d): seed the sweep from a
+# converged table built with this many draw samples, cached separately under
+# fingerprint+samplesN, instead of the health ratio. Within the tolerance of
+# the plain iteration. 0 = off; ignored unless below reload_item_draw_samples.
+reload_warm_start_samples = 4

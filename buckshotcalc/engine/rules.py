@@ -248,6 +248,8 @@ class SolverConfig:
     reload_item_draw_samples: int
     reload_max_iterations: int
     reload_workers: int
+    reload_aitken: bool
+    reload_warm_start_samples: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -790,6 +792,8 @@ def _load_solver(table: dict) -> SolverConfig:
         "reload_item_draw_samples",
         "reload_max_iterations",
         "reload_workers",
+        "reload_aitken",
+        "reload_warm_start_samples",
     }
     _require_keys(table, expected, path)
     max_items_per_turn = _get(table, "max_items_per_turn", int, path)
@@ -814,6 +818,12 @@ def _load_solver(table: dict) -> SolverConfig:
         raise RulesError(
             f"{path}.reload_workers: must be >= -1 (-1 = auto), got {reload_workers}"
         )
+    reload_warm_start_samples = _get(table, "reload_warm_start_samples", int, path)
+    if reload_warm_start_samples < 0:
+        raise RulesError(
+            f"{path}.reload_warm_start_samples: must be >= 0 (0 = off), "
+            f"got {reload_warm_start_samples}"
+        )
     return SolverConfig(
         max_items_per_turn=max_items_per_turn,
         reload_fixedpoint_tolerance=_get(table, "reload_fixedpoint_tolerance", float, path),
@@ -822,6 +832,8 @@ def _load_solver(table: dict) -> SolverConfig:
         reload_item_draw_samples=reload_item_draw_samples,
         reload_max_iterations=reload_max_iterations,
         reload_workers=reload_workers,
+        reload_aitken=_get(table, "reload_aitken", bool, path),
+        reload_warm_start_samples=reload_warm_start_samples,
     )
 
 

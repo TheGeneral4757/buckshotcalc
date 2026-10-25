@@ -39,6 +39,7 @@ recursing further within the same load.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import multiprocessing as mp
 import os
@@ -287,11 +288,48 @@ class ReloadProgress:
     elapsed_s: float  # since the build started
     delta: float | None  # the sweep's max residual, on "sweep" events
     tolerance: float
+    stage: str = "main"  # "main", or the name of a preliminary coarse build
 
 
 #: Optional sink for `ReloadProgress` events. `None` means "nobody is
 #: watching", which is the default everywhere except the build harness.
 ProgressFn = Callable[[ReloadProgress], None] | None
+
+
+#: How closely the last two sweeps' residual ratios must agree before the
+#: iteration is called linear enough to extrapolate. Only gates a speed-up.
+_AITKEN_RATIO_AGREE = 0.2
+
+
+def _aitken_next(
+    hist: list[dict[tuple[int, int, int], float]], v: dict[tuple[int, int, int], float]
+) -> tuple[dict[tuple[int, int, int], float], list[dict[tuple[int, int, int], float]]]:
+    """Aitken delta-squared jump over the last sweeps (SPEC.md §7.7), or `v` unchanged.
+
+    `hist` holds the iterates since the last jump. Once four are in hand and
+    the two latest residual ratios agree (the iteration is linear, not still
+    in its transient), each entry with `0 < r < 1` for step ratio `r = d2 /
+    d1` moves to `x + d2 * r / (1 - r)`, clamped to a probability. The sweep
+    loop's stop test is still the true residual of the next plain sweep, so a
+    bad jump costs a sweep, never correctness. Returns the iterate to sweep
+    from and the new history.
+    """
+    hist = [*hist[-3:], v]
+    if len(hist) < 4:
+        return v, hist
+    x0, x1, x2, x3 = hist
+    big = [max(abs(b[k] - a[k]) for k in b) for a, b in ((x0, x1), (x1, x2), (x2, x3))]
+    if not all(big):
+        return v, hist
+    r2, r3 = big[1] / big[0], big[2] / big[1]
+    if r3 >= 1.0 or abs(r3 - r2) > _AITKEN_RATIO_AGREE * r3:
+        return v, hist
+    out = {}
+    for k, b in x3.items():
+        d1, d2 = x2[k] - x1[k], b - x2[k]
+        r = d2 / d1 if d1 else 0.0
+        out[k] = min(1.0, max(0.0, b + d2 * r / (1.0 - r))) if 0.0 < r < 1.0 else b
+    return out, [out]
 
 
 class Solver:
@@ -687,8 +725,33 @@ class Solver:
 
         return os.cpu_count() or 1
 
+    def _warm_start_table(
+        self, progress: ProgressFn
+    ) -> dict[tuple[int, int, int], float] | None:
+        """A converged coarse table to seed the full build from (decisions-pending 12 / 13d).
+
+        Built (or read) as its own table under the fingerprint
+        `<fingerprint>+samplesN`, the same convention `sim/reload_bench.py`
+        uses, so it caches separately and never answers for the full table.
+        `None` when the key is 0 or not below the full sample count.
+        """
+        n = self.rules.solver.reload_warm_start_samples
+        if not 0 < n < self.rules.solver.reload_item_draw_samples:
+            return None
+        coarse = dataclasses.replace(
+            self.rules,
+            solver=dataclasses.replace(self.rules.solver, reload_item_draw_samples=n),
+            fingerprint=f"{self.rules.fingerprint}+samples{n}",
+        )
+        stage = f"warm start, {n} samples"
+        sink = None if progress is None else lambda p: progress(dataclasses.replace(p, stage=stage))
+        return Solver(coarse, self.mode)._compute_reload_table(sink, warm_start=False)
+
     def _compute_reload_table(
-        self, progress: ProgressFn = None
+        self,
+        progress: ProgressFn = None,
+        v0: dict[tuple[int, int, int], float] | None = None,
+        warm_start: bool = True,
     ) -> dict[tuple[int, int, int], float]:
         """Fixed-point solve of `V_reload` (SPEC.md §7.4), serial or parallel.
 
@@ -714,9 +777,10 @@ class Solver:
             for hp_p in range(1, max_hp + 1)
             for hp_d in range(1, max_hp + 1)
         ]
-        v0: dict[tuple[int, int, int], float] = {
-            key: key[0] / (key[0] + key[1]) for key in keys
-        }
+        if v0 is None and warm_start:
+            v0 = self._warm_start_table(progress)
+        if v0 is None:
+            v0 = {key: key[0] / (key[0] + key[1]) for key in keys}
 
         workers = self._reload_workers()
         if workers <= 1:
@@ -750,6 +814,7 @@ class Solver:
         configs = _shell_configs(rules.shells)
         samples = {key: self._draw_samples(*key, configs) for key in keys}
         started = time.perf_counter()
+        hist = [v]
 
         for sweep in range(1, rules.solver.reload_max_iterations + 1):
             snapshot = v  # frozen for this sweep; `new_v` never mutates it
@@ -805,6 +870,8 @@ class Solver:
                 )
             if delta < rules.solver.reload_fixedpoint_tolerance:
                 break
+            if rules.solver.reload_aitken:
+                v, hist = _aitken_next(hist, v)
 
         return v
 
@@ -862,6 +929,7 @@ class Solver:
         # a static proxy (shells in the load x max_hp): the tree grows with
         # both. ASSUMED proxy; only affects scheduling, never a value.
         cost: dict[tuple[tuple[int, int, int], int], float] = {}
+        hist = [v]
         with ctx.Pool(
             processes=workers, initializer=_mp_init, initargs=(rules, self.mode)
         ) as pool:
@@ -932,6 +1000,8 @@ class Solver:
                     )
                 if delta < rules.solver.reload_fixedpoint_tolerance:
                     break
+                if rules.solver.reload_aitken:
+                    v, hist = _aitken_next(hist, v)
 
         self._last_parallel_node_count = total_node_count
         return v

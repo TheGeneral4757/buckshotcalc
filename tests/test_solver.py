@@ -10,7 +10,7 @@ import pytest
 from buckshotcalc.engine.actions import Action, ActionKind
 from buckshotcalc.engine.dealer import dealer_step
 from buckshotcalc.engine.rules import Rules, default_rules, load_rules
-from buckshotcalc.engine.solver import Solver, _shell_configs
+from buckshotcalc.engine.solver import Solver, _aitken_next, _shell_configs
 from buckshotcalc.engine.state import (
     ChamberState,
     GameMode,
@@ -997,6 +997,71 @@ def test_parallel_progress_counts_tasks_not_whole_keys(tmp_path):
     assert len(first) == n_tasks
     done = [e.keys_done for e in first]
     assert done == sorted(done) and done[-1] == first[-1].keys_total
+
+
+def _build_variant(rules: Rules, **solver_kw):
+    """Build a table from `rules` with solver keys replaced in place.
+
+    `replace` keeps the fingerprint, so every variant draws the same samples
+    and differs only in how it iterates."""
+    r = dataclasses.replace(rules, solver=dataclasses.replace(rules.solver, **solver_kw))
+    solver = Solver(r, GameMode.BASE)
+    solver._reload_workers = lambda: 0  # type: ignore[method-assign]
+    sweeps = []
+    solver.build_reload_table(lambda p: sweeps.append(p) if p.phase == "sweep" else None)
+    assert solver._reload_table is not None
+    return solver._reload_table, sum(1 for p in sweeps if p.stage == "main")
+
+
+@pytest.mark.slow
+def test_aitken_and_warm_start_land_within_tolerance_of_the_plain_fixed_point(tmp_path):
+    """SPEC.md §7.7 / decisions-pending 13c, 13d: both speed-ups move the answer
+    by less than reload_fixedpoint_tolerance, and never cost sweeps."""
+    rules = _custom_rules(
+        tmp_path, {**SMALL_OVERRIDES, "solver.reload_max_iterations": 60}
+    )
+    tol = rules.solver.reload_fixedpoint_tolerance
+    off = {"reload_aitken": False, "reload_warm_start_samples": 0}
+    exact, _ = _build_variant(rules, **off, reload_fixedpoint_tolerance=1e-9)
+    plain, plain_sweeps = _build_variant(rules, **off)
+    for kw in (
+        {"reload_aitken": True, "reload_warm_start_samples": 0},
+        {"reload_aitken": False, "reload_warm_start_samples": 2},
+        {"reload_aitken": True, "reload_warm_start_samples": 2},
+    ):
+        table, sweeps = _build_variant(rules, **kw)
+        assert max(abs(table[k] - exact[k]) for k in exact) < tol, kw
+        assert sweeps <= plain_sweeps, kw
+    assert max(abs(plain[k] - exact[k]) for k in exact) < tol
+
+
+def test_aitken_jumps_a_geometric_sequence_to_its_limit():
+    key = (1, 1, 2)
+    seq = [{key: 0.4 + 0.5 * 0.3**n} for n in range(4)]
+    v, hist = _aitken_next([], seq[0])
+    for x in seq[1:]:
+        v, hist = _aitken_next(hist, x)
+    assert v[key] == pytest.approx(0.4, abs=1e-12) and hist == [v]
+    # Not yet linear (ratios disagree): no jump.
+    wild = [{key: x} for x in (0.0, 0.5, 0.6, 0.9)]
+    v, hist = _aitken_next([], wild[0])
+    for x in wild[1:]:
+        v, hist = _aitken_next(hist, x)
+    assert v == wild[-1]
+
+
+def test_warm_start_table_is_cached_separately_by_samples(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    rules_dir = tmp_path / "rules"
+    rules_dir.mkdir()
+    rules = _custom_rules(
+        rules_dir,
+        {**SMALL_OVERRIDES, "solver.reload_table_cache": True,
+         "solver.reload_item_draw_samples": 8, "solver.reload_warm_start_samples": 2},
+    )  # fmt: skip
+    Solver(rules, GameMode.BASE)._ensure_reload_table()
+    names = sorted(f.name for f in (tmp_path / "xdg" / "buckshotcalc").glob("*.json"))
+    assert sorted(n.endswith("+samples2.json") for n in names) == [False, True]
 
 
 def test_odd_total_extra_shell_is_blank_by_default():
