@@ -520,3 +520,106 @@ def test_dealer_phone_log_line_says_the_slot_was_assumed():
 
     session.record_dealer_info_action(0, Item.MAGNIFYING_GLASS)
     assert "assumed" not in session.log[-1]
+
+
+# ---------------------------------------------------------------------------
+# Degraded Inverter: the observed shell is the FLIPPED one, so the pool loses
+# the opposite (original) shell. Saw carry across a last-shell Beer (§15.18).
+# ---------------------------------------------------------------------------
+
+_INV = lambda: (ItemCounts.of(inverter=2, magnifying_glass=1, beer=1), ItemCounts.empty())  # noqa: E731
+
+
+@pytest.mark.parametrize("seen", [Shell.BLANK, Shell.LIVE])
+def test_shot_after_degraded_inverter_removes_the_opposite_shell(seen):
+    s = _session(_state(2, 2, items=_INV()))
+    s.record_inverter()
+    s.record_shot(at_self=True, shell=seen)
+    c = s.state.chamber
+    assert s.degraded is None
+    # the original shell was the opposite of `seen`: that one leaves the pool
+    assert (c.total_live(), c.total_blank()) == ((1, 2) if seen is Shell.BLANK else (2, 1))
+
+
+def test_glass_after_degraded_inverter_sets_slot_and_removes_opposite():
+    s = _session(_state(2, 2, items=_INV()))
+    s.record_inverter()
+    s.record_glass(Shell.LIVE)
+    c = s.state.chamber
+    assert s.degraded is None and c.slots[0] is Shell.LIVE
+    # original blank flipped to live: the chamber now holds 3 live / 1 blank
+    assert (c.total_live(), c.total_blank()) == (3, 1)
+    s.undo()
+    assert s.degraded and s.state.chamber.slots[0] is None
+
+
+def test_beer_after_degraded_inverter_removes_opposite_shell():
+    s = _session(_state(2, 2, items=_INV()))
+    s.record_inverter()
+    s.record_beer(Shell.BLANK)
+    c = s.state.chamber
+    assert (c.total_live(), c.total_blank()) == (1, 2)
+
+
+def test_two_inverters_cancel_for_the_observation():
+    s = _session(_state(2, 2, items=_INV()))
+    s.record_inverter()
+    s.record_inverter()
+    s.record_shot(at_self=True, shell=Shell.BLANK)
+    c = s.state.chamber
+    assert (c.total_live(), c.total_blank()) == (2, 1) and s.degraded is None
+    s.undo()
+    s.undo()  # back to one flip
+    s.record_shot(at_self=True, shell=Shell.BLANK)
+    assert (s.state.chamber.total_live(), s.state.chamber.total_blank()) == (1, 2)
+
+
+def test_dealer_inverter_collapses_the_same_way():
+    items = (ItemCounts.empty(), ItemCounts.of(inverter=1))
+    s = _session(_state(2, 2, turn=Player.DEALER, items=items))
+    s.record_inverter()
+    s.record_shot(at_self=True, shell=Shell.LIVE)
+    assert (s.state.chamber.total_live(), s.state.chamber.total_blank()) == (2, 1)
+
+
+def test_inverter_on_known_slot_flips_without_degrading_then_shot_is_exact():
+    s = _session(_state(2, 2, items=_INV()))
+    s.record_glass(Shell.LIVE)
+    s.record_inverter()
+    s.record_shot(at_self=True, shell=Shell.BLANK)
+    assert s.degraded is None
+    assert (s.state.chamber.total_live(), s.state.chamber.total_blank()) == (1, 2)
+
+
+def test_beer_on_last_shell_while_sawed_carries_the_saw_into_the_reload():
+    s = _session(_state(1, 0, items=_INV(), sawed=True))
+    s.record_beer(Shell.LIVE)
+    assert s.state.chamber.is_empty and s.saw_carry
+    s.new_load(2, 2)
+    assert s.state.sawed
+    s.record_shot(at_self=False, shell=Shell.LIVE)
+    assert s.state.hp[Player.DEALER] == 2, "sawed shot deals 2"
+    assert not s.state.sawed
+
+
+def test_saw_does_not_carry_after_a_shot_or_unsawed_beer_or_other_event():
+    s = _session(_state(1, 0, sawed=True))
+    s.record_shot(at_self=False, shell=Shell.LIVE)
+    s.new_load(1, 1)
+    assert not s.state.sawed
+    t = _session(_state(1, 0, items=_INV()))
+    t.record_beer(Shell.LIVE)
+    t.new_load(1, 1)
+    assert not t.state.sawed
+    u = _session(_state(1, 0, items=_INV(), sawed=True))
+    u.record_beer(Shell.LIVE)
+    u.edit_hp(Player.PLAYER, 3)
+    u.new_load(1, 1)
+    assert not u.state.sawed
+
+
+def test_undo_restores_saw_carry():
+    s = _session(_state(1, 0, items=_INV(), sawed=True))
+    s.record_beer(Shell.LIVE)
+    s.undo()
+    assert not s.saw_carry

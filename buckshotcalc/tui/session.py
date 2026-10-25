@@ -202,12 +202,22 @@ class Session:
         # the operator cannot actually observe, the session says so and the
         # TUI suppresses `P(win)` until an observation collapses it.
         self.degraded: str | None = None
-        self._degraded_history: list[str | None] = []
+        # Inverter flips applied to an unresolved slot 0 while degraded; an odd
+        # count means the shell observed next is the opposite of the original.
+        self._flips = 0
+        # True when the load just ended on a Beer that ejected the last shell
+        # while sawed: the game skips EndTurn, so the saw carries (SPEC.md §15.18).
+        self.saw_carry = False
+        self._degraded_history: list[tuple[str | None, int, bool]] = []
 
     # -- history / log ----------------------------------------------------
 
     def _push(
-        self, new_state: GameState, description: str, degraded: str | None = None
+        self,
+        new_state: GameState,
+        description: str,
+        degraded: str | None = None,
+        saw_carry: bool = False,
     ) -> GameState:
         """Advance the session, carrying `degraded` (SPEC.md §15.16(b)) with the state.
 
@@ -223,8 +233,9 @@ class Session:
         """
         prior = self.state
         self._history.append((prior, description))
-        self._degraded_history.append(self.degraded)
+        self._degraded_history.append((self.degraded, self._flips, self.saw_carry))
         self.state = new_state
+        self.saw_carry = saw_carry
         if degraded is not None:
             self.degraded = degraded
         elif self.degraded is not None:
@@ -235,6 +246,8 @@ class Session:
             ) or len(new_state.chamber) < len(prior.chamber)
             if collapsed:
                 self.degraded = None
+        if self.degraded is None:
+            self._flips = 0
         self.log.append(description)
         return self.state
 
@@ -253,13 +266,36 @@ class Session:
             raise NoUndoHistoryError("undo: history is empty")
         prior_state, description = self._history.pop()
         self.state = prior_state
-        self.degraded = self._degraded_history.pop()
+        self.degraded, self._flips, self.saw_carry = self._degraded_history.pop()
         self.log.append(f'undo: reverted "{description}"')
         return self.state
 
     def recent_log(self, n: int = 5) -> tuple[str, ...]:
         """The last `n` log lines, oldest first — what the LOG panel renders."""
         return tuple(self.log[-n:])
+
+    def _collapse(self, shell: Shell | None, index: int = 0) -> GameState:
+        """The state to apply an observation of `shell` at slot `index` to.
+
+        While degraded after Inverter(s) on an unresolved slot 0, the pool still
+        counts the ORIGINAL slot-0 shell. Observing `shell` there means the
+        original was `shell` flipped once per Inverter, so that one is removed
+        from the pool and slot 0 is set to what was seen.
+        """
+        st = self.state
+        if shell is None or index or self.degraded is None or st.chamber.slots[0] is not None:
+            return st
+        flipped = Shell.BLANK if shell == Shell.LIVE else Shell.LIVE
+        original = flipped if self._flips % 2 else shell
+        try:
+            ch = st.chamber.resolve(0, original)
+        except ValueError as exc:
+            raise NoMatchingOutcomeError(
+                f"observed {shell.name} after an Inverter, but the pool has no "
+                f"original {original.name} left (desync?)"
+            ) from exc
+        slots = (shell,) + ch.slots[1:]
+        return st.with_chamber(ChamberState(slots, ch.unknown_live, ch.unknown_blank))
 
     # -- observed shell events (SPEC.md §9) ------------------------------
 
@@ -270,7 +306,7 @@ class Session:
         is always `state.turn` — SHOOT_SELF/SHOOT_OPPONENT fire from
         whichever seat is currently moving (the Dealer shoots itself too).
         """
-        pre = self.state
+        pre = self._collapse(shell)
         actor = _seat_word(pre.turn)
         target = actor if at_self else _seat_word(pre.turn.other)
         kind = ActionKind.SHOOT_SELF if at_self else ActionKind.SHOOT_OPPONENT
@@ -291,10 +327,9 @@ class Session:
         `dealer_knows` (docs/dealer-knowledge.md; the M7 brief is explicit
         about this exact case).
         """
-        outcomes = apply(
-            self.state, Action(ActionKind.USE, Item.MAGNIFYING_GLASS), self.rules
-        )
-        post = _select_by_slot(self.state, outcomes, 0, shell)
+        pre = self._collapse(shell)
+        outcomes = apply(pre, Action(ActionKind.USE, Item.MAGNIFYING_GLASS), self.rules)
+        post = _select_by_slot(pre, outcomes, 0, shell)
         actor = _seat_word(self.state.turn)
         return self._push(post, f"{actor} used GLASS → {shell.name}")
 
@@ -307,13 +342,12 @@ class Session:
         Resolves `chamber.slots[slot_index]` for **us only**, same rationale
         as `record_glass`.
         """
-        outcomes = apply(
-            self.state, Action(ActionKind.USE, Item.BURNER_PHONE), self.rules
-        )
+        pre = self._collapse(shell, 0) if slot_index == 0 else self.state
+        outcomes = apply(pre, Action(ActionKind.USE, Item.BURNER_PHONE), self.rules)
         actor = _seat_word(self.state.turn)
         if slot_index is None or shell is None:
             return self._push(outcomes[0][1], f"{actor} used PHONE → no information")
-        post = _select_by_slot(self.state, outcomes, slot_index, shell)
+        post = _select_by_slot(pre, outcomes, slot_index, shell)
         return self._push(
             post, f"{actor} used PHONE slot {slot_index} → {shell.name}"
         )
@@ -326,10 +360,21 @@ class Session:
         resolves slot 0 exactly as Glass does (SPEC.md §5.1). This is an
         input-model detail SPEC.md §9 does not settle; see SPEC.md §15.15.
         """
-        outcomes = apply(self.state, Action(ActionKind.USE, Item.BEER), self.rules)
-        post = _select_by_pop(self.state, outcomes, shell)
+        pre = self._collapse(shell)
+        outcomes = apply(pre, Action(ActionKind.USE, Item.BEER), self.rules)
+        post = _select_by_pop(pre, outcomes, shell)
         actor = _seat_word(self.state.turn)
-        return self._push(post, f"{actor} used BEER → {shell.name}")
+        return self._push(
+            post, f"{actor} used BEER → {shell.name}", saw_carry=self._beer_carries_saw(pre)
+        )
+
+    def _beer_carries_saw(self, pre: GameState) -> bool:
+        # The last-shell Beer skips EndTurn, so the saw survives into the reload.
+        return (
+            pre.sawed
+            and len(pre.chamber) == 1
+            and not self.rules.item_semantics.beer.clears_sawed
+        )
 
     def record_inverter(self) -> GameState:
         """An Inverter was used (SPEC.md §5.2), by either seat.
@@ -360,11 +405,14 @@ class Session:
         if len(outcomes) == 1:
             return self._push(outcomes[0][1], f"{actor} used INVERTER (flip)")
         post = outcomes[0][1].with_chamber(self.state.chamber)
-        return self._push(
+        flips = self._flips + 1
+        pushed = self._push(
             post,
             f"{actor} used INVERTER on an unresolved shell — belief degraded",
             degraded=DEGRADED_INVERTER,
         )
+        self._flips = flips
+        return pushed
 
     def record_expired_medicine(self, healed: bool) -> GameState:
         """Our own Expired Medicine's outcome (SPEC.md §6.1's 50/50 chance node).
@@ -539,27 +587,44 @@ class Session:
         if item is Item.BEER:
             if shell is None:
                 raise SessionError("steal: stolen BEER needs shell=")
-            post = _select_by_pop(self.state, outcomes, shell)
-            return self._push(post, f"{prefix} → {shell.name}")
+            pre = self._collapse(shell)
+            outcomes = apply(
+                pre, Action(ActionKind.USE, Item.ADRENALINE, item), self.rules
+            )
+            post = _select_by_pop(pre, outcomes, shell)
+            return self._push(
+                post, f"{prefix} → {shell.name}", saw_carry=self._beer_carries_saw(pre)
+            )
         if item is Item.INVERTER:
             # Same unobservable chance node as `record_inverter` — see its
             # docstring and SPEC.md §15.16(b). Stealing the Inverter does not
             # make its branch any more visible to the operator.
             post = outcomes[0][1].with_chamber(self.state.chamber)
-            return self._push(
+            flips = self._flips + 1
+            pushed = self._push(
                 post,
                 f"{prefix} on an unresolved shell — belief degraded",
                 degraded=DEGRADED_INVERTER,
             )
+            self._flips = flips
+            return pushed
         if item is Item.MAGNIFYING_GLASS:
             if shell is None:
                 raise SessionError("steal: stolen MAGNIFYING_GLASS needs shell=")
-            post = _select_by_slot(self.state, outcomes, 0, shell)
+            pre = self._collapse(shell)
+            outcomes = apply(
+                pre, Action(ActionKind.USE, Item.ADRENALINE, item), self.rules
+            )
+            post = _select_by_slot(pre, outcomes, 0, shell)
             return self._push(post, f"{prefix} → {shell.name}")
         if item is Item.BURNER_PHONE:
             if shell is None or phone_slot is None:
                 raise SessionError("steal: stolen BURNER_PHONE needs shell= and phone_slot=")
-            post = _select_by_slot(self.state, outcomes, phone_slot, shell)
+            pre = self._collapse(shell, phone_slot)
+            outcomes = apply(
+                pre, Action(ActionKind.USE, Item.ADRENALINE, item), self.rules
+            )
+            post = _select_by_slot(pre, outcomes, phone_slot, shell)
             return self._push(post, f"{prefix} slot {phone_slot} → {shell.name}")
         raise SessionError(f"steal: unsupported multi-outcome stolen item {item.name}")
 
@@ -581,7 +646,7 @@ class Session:
             max_hp=self.state.max_hp,
             turn=first_turn,
             items=items,
-            sawed=False,
+            sawed=self.saw_carry,
             cuffed=(False, False),
             dealer_knows=frozenset(),
             items_used_this_turn=0,

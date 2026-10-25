@@ -1231,11 +1231,14 @@ change.
     `StartRound(true)` directly (`ItemInteraction.gd:140-141`), skipping
     `EndTurn`, so `barrelSawedOff` carries into the next load: the first shot
     of the new load would deal 2 and the saw item is disabled
-    (`PermissionManager.gd:70`). The reload table is keyed on
-    `(hp_player, hp_dealer, max_hp)` and `GameState.canonical` zeroes `sawed`
-    on an empty chamber, so we do not carry it (widening the key is not
-    justified for a saw-then-beer-on-the-final-shell line). *Impact: nil
-    unless that exact line is played.*
+    (`PermissionManager.gd:70`). The live `Session` now carries it: it records
+    that the load ended on a sawed last-shell Beer (`saw_carry`) and `new_load`
+    starts the next load with `sawed=True`, so the in-load search uses the
+    doubled damage. Only the reload-table value is approximated: the table is
+    keyed on `(hp_player, hp_dealer, max_hp)` and `GameState.canonical` zeroes
+    `sawed` on an empty chamber, so it is blind to the carried saw (widening
+    the key is not justified for this line). *Impact: the reload-table value
+    is slightly off on that exact line only.*
 
 19. **Dealer's stale target after a Beer on a known blank** — `VERIFIED` by
     reading the decompile (`DealerIntelligence.gd`), Double or Nothing only.
