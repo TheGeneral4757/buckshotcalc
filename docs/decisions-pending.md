@@ -96,8 +96,9 @@ effect and would make this redundant.
 
 ## 3. SPEC §12.1's acceptance criterion has never actually been run
 
-**Status: running (operator asked for it, 2026-10-24), both modes, against the
-shipped 64-sample tables. Results land in the "Measured runs" section below.**
+**Status: PASSED in both modes, 2026-10-25** (64-sample tables, after the
+2026-10-25 rules corrections). Numbers in "Measured runs" below. The rest of
+this entry is the original reasoning.
 
 What changed: the M8.5 performance work (SPEC §7.7 items 1 and 2 — the
 parallel sweep and the bit-packed memo key) landed, and a full 29-key sweep
@@ -415,8 +416,8 @@ different interpreter.
 
 ## 13. Build and validation speed-ups — approved, being implemented
 
-**Status: approved by the operator, 2026-10-24. Each one lands with its
-measured saving here.**
+**Status: a-e all built (2026-10-25). Full-scale timings in "Measured runs"
+below.**
 
 Picked from a list offered before any further long build. Starting numbers:
 BASE takes ~1.5 min per sweep under PyPy with 16 workers. The 64-sample DoN
@@ -464,6 +465,27 @@ log: aligned columns, one row per sweep, timestamps and a wall-clock ETA.
 That makes it a cleaner CLI, not a TUI.
 
 ---
+
+## Measured runs
+
+2026-10-25, PyPy, 16 workers, shipped `rules.toml` (fingerprint `1c9efb0b...`,
+64 samples, tolerance 1e-3, Aitken and 4-sample warm start on).
+
+| Run | Result |
+|---|---|
+| BASE reload build | 6 sweeps, 7 min 25 s, peak 558 MB (was 9 sweeps / 11 min 05 s with a+b only, 8 / 11 min 53 s before) |
+| DoN reload build | warm start 7 coarse sweeps (~2.7 min), then 4 main sweeps, 26 min 19 s total, peak 2.0 GB (estimated ~1 h before) |
+| §12.1 BASE, 100 positions x 100k trials | **PASS**, 0/100 over 0.01. Worst error 0.0031, worst 2.05 sigma. 3 min 10 s |
+| §12.1 DoN, 100 positions x 100k trials | **PASS**, 0/100 over 0.01. Worst error 0.0028, worst 2.60 sigma. 4 min 33 s |
+
+Observation, not a failure: every one of the worst-10 rows in both modes has
+predicted above empirical, by +0.001 to +0.003. A worst-by-error list is
+biased toward one sign only if there is a real lean, so this is likely a small
+upward bias, consistent with SPEC §15.9 and the reload table's fixed offset
+(item 1). It is inside the budget; item 4's production-scale measurement would
+size it.
+
+Logs: `temp/build_{base,don}.log`, `temp/accept_{base,don}.log` (not tracked).
 
 ## Settled
 
