@@ -410,30 +410,46 @@ class Solver:
         return self._expectimax(state, self._memo, self.reload_value, count_nodes=True)[0]
 
     def evaluate(
-        self, state: GameState, cancel: threading.Event | None = None
+        self,
+        state: GameState,
+        cancel: threading.Event | None = None,
+        progress: Callable[[int, int, int], None] | None = None,
     ) -> SearchResult:
         """`value(state)` plus the root's ranked children (SPEC.md §7.1, §8).
 
         `children` is populated only at a live player decision node — empty
         at a terminal state, a reload boundary, or a Dealer node, per the
         pinned `SearchResult.children` contract.
+
+        `progress(done, total, nodes_so_far)`, if given, is called once at the
+        start (`done == 0`) and after each top-level branch: each root action
+        at a player node, each `dealer_step` branch at a Dealer node, or a
+        single (0, 1) then (1, 1) at a terminal or reload boundary. The
+        reported value is unchanged: the root is still memoized through
+        `_expectimax`, which after the branches are scored is a cheap
+        memo-hit recomputation.
         """
         self._tls.cancel = cancel
         try:
             state = state.canonical()
             nodes_before = self._nodes
-            val, cap = self._expectimax(state, self._memo, self.reload_value, count_nodes=True)
 
-            children: tuple[ChildValue, ...] = ()
-            if (
-                state.winner() is None
-                and not state.chamber.is_empty
-                and state.turn is Player.PLAYER
-            ):
-                actions = legal_actions(state, self.rules)
+            def report(done: int, total: int) -> None:
+                if progress is not None:
+                    progress(done, total, self._nodes - nodes_before)
+
+            live = state.winner() is None and not state.chamber.is_empty
+            player_node = live and state.turn is Player.PLAYER
+            actions = legal_actions(state, self.rules) if player_node else ()
+            if player_node:
                 assert actions, "player node with no legal actions (shot always available)"
-                scored: list[tuple[Action, float]] = []
-                for action in actions:
+            dealer_branches = dealer_step(state, self.rules) if live and not player_node else ()
+
+            total = len(actions) or len(dealer_branches) or 1
+            report(0, total)
+            scored: list[tuple[Action, float]] = []
+            if player_node:
+                for i, action in enumerate(actions, 1):
                     v = 0.0
                     for weight, successor in apply(state, action, self.rules):
                         cv, _ = self._expectimax(
@@ -441,6 +457,18 @@ class Solver:
                         )
                         v += weight * cv
                     scored.append((action, v))
+                    report(i, total)
+            elif dealer_branches:
+                for i, (_w, _a, successor) in enumerate(dealer_branches, 1):
+                    self._expectimax(successor, self._memo, self.reload_value, count_nodes=True)
+                    report(i, total)
+
+            val, cap = self._expectimax(state, self._memo, self.reload_value, count_nodes=True)
+            if not scored:
+                report(total, total)
+
+            children: tuple[ChildValue, ...] = ()
+            if scored:
                 best_value = max(v for _, v in scored)
                 # On an exact tie prefer the move that risks nothing: shoot the
                 # opponent, then shoot self, then any item use; a wasted
