@@ -298,8 +298,11 @@ class Session:
         actor = _seat_word(self.state.turn)
         return self._push(post, f"{actor} used GLASS → {shell.name}")
 
-    def record_phone(self, slot_index: int, shell: Shell) -> GameState:
+    def record_phone(self, slot_index: int | None, shell: Shell | None) -> GameState:
         """Our own Burner Phone result: a named future slot's value (§9 `p`).
+
+        `slot_index=None` is the game's "one shell left" line: the phone is
+        spent and tells us nothing.
 
         Resolves `chamber.slots[slot_index]` for **us only**, same rationale
         as `record_glass`.
@@ -307,8 +310,10 @@ class Session:
         outcomes = apply(
             self.state, Action(ActionKind.USE, Item.BURNER_PHONE), self.rules
         )
-        post = _select_by_slot(self.state, outcomes, slot_index, shell)
         actor = _seat_word(self.state.turn)
+        if slot_index is None or shell is None:
+            return self._push(outcomes[0][1], f"{actor} used PHONE → no information")
+        post = _select_by_slot(self.state, outcomes, slot_index, shell)
         return self._push(
             post, f"{actor} used PHONE slot {slot_index} → {shell.name}"
         )
@@ -445,6 +450,32 @@ class Session:
         """
         slot = dealer_phone_target(self.state, self.rules)
         return self.record_dealer_info_action(slot, Item.BURNER_PHONE)
+
+    def record_dealer_steal_info(self, item: Item) -> GameState:
+        """The Dealer used Adrenaline to take our Glass/Phone (live bridge).
+
+        Same information rule as `record_dealer_info_action` (the answer is
+        the Dealer's alone; our chamber is untouched), but the item comes off
+        OUR rack and the Dealer's Adrenaline is spent. The charge is 2, like
+        `_apply_adrenaline`.
+        """
+        if item not in self.DEALER_INFO_ITEMS:
+            raise SessionError(f"record_dealer_steal_info: {item.name} is not an information item")
+        st = self.state
+        dealer, ours = st.items_of(Player.DEALER), st.items_of(Player.PLAYER)
+        if dealer[Item.ADRENALINE] <= 0 or ours[item] <= 0:
+            raise SessionError(f"the dealer cannot steal our {item.name} here")
+        slot = 0 if item is Item.MAGNIFYING_GLASS else dealer_phone_target(st, self.rules)
+        post = (
+            st.with_items(Player.DEALER, dealer.with_delta(Item.ADRENALINE, -1))
+            .with_items(Player.PLAYER, ours.with_delta(item, -1))
+            .with_items_used_this_turn(st.items_used_this_turn + 2)
+            .with_dealer_knows(st.dealer_knows | {slot})
+        )
+        name = item.config_name.replace("_", " ")
+        return self._push(
+            post, f"dealer used adrenaline → took our {name} (private — we do not see it)"
+        )
 
     # -- deterministic item use / adrenaline ------------------------------
 
