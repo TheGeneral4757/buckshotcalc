@@ -66,7 +66,7 @@ def _enumerate_states() -> list[GameState]:
 
     Small shell counts (chamber length 0..3) and small HP (1..2, `max_hp`
     fixed at 2), varying every field `encode` packs: chamber shape (via
-    `_chamber_variants`), both HPs, turn, sawed, both cuffed flags, a
+    `_chamber_variants`), both HPs, turn, sawed, both cuff states (0/1/2), a
     representative sample of `dealer_knows` subsets, one item per side, and
     `items_used_this_turn`. Deduplicated by `GameState` equality (its
     `__eq__`/`__hash__` are the canonical-state identity §5.3 defines)
@@ -83,7 +83,7 @@ def _enumerate_states() -> list[GameState]:
             for hp_p, hp_d in itertools.product((1, 2), repeat=2):
                 for turn in (Player.PLAYER, Player.DEALER):
                     for sawed in (False, True):
-                        for cuffed in itertools.product((False, True), repeat=2):
+                        for cuffed in itertools.product((0, 1, 2), repeat=2):
                             for dealer_knows in dealer_knows_options:
                                 for cig, saw in itertools.product((0, 1), repeat=2):
                                     for items_used in (0, 1):

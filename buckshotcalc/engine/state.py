@@ -11,6 +11,8 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 from enum import IntEnum
 
+CUFF_SPENT = 2  # GameState.cuffed value: the skip is taken, the cuff clears at the next turn pass
+
 
 class Shell(IntEnum):
     """One shotgun shell (SPEC.md §5)."""
@@ -300,7 +302,10 @@ class GameState:
     max_hp: int
     items: tuple[ItemCounts, ItemCounts]
     sawed: bool  # chambered shell deals doubled damage
-    cuffed: tuple[bool, bool]  # skips next turn
+    # Per side: 0/False = free, 1/True = cuffed (skips its next turn), 2 = cuffed and the skip
+    # is spent: still cuffed through the opponent's bonus turn, cleared at the next turn pass
+    # (SPEC.md §3.2, RoundManager.gd:308-326).
+    cuffed: tuple[int, int]
     turn: Player
     dealer_knows: frozenset[int]
     items_used_this_turn: int  # guards the Adrenaline chain (SPEC.md §7.5)
@@ -327,7 +332,7 @@ class GameState:
         turn: Player,
         items: tuple[ItemCounts, ItemCounts] | None = None,
         sawed: bool = False,
-        cuffed: tuple[bool, bool] = (False, False),
+        cuffed: tuple[int, int] = (0, 0),
         # A bare `frozenset()` default is safe precisely because it is
         # immutable — the shared-mutable-default trap needs a mutable object.
         dealer_knows: frozenset[int] = frozenset(),
@@ -355,7 +360,7 @@ class GameState:
         return self.items[player]
 
     def is_cuffed(self, player: Player) -> bool:
-        return self.cuffed[player]
+        return self.cuffed[player] != 0
 
     def winner(self) -> Player | None:
         """The round's winner, or `None` if both players are still alive.
@@ -393,7 +398,7 @@ class GameState:
     def with_sawed(self, sawed: bool) -> GameState:
         return self._replace(sawed=sawed)
 
-    def with_cuffed(self, player: Player, value: bool) -> GameState:
+    def with_cuffed(self, player: Player, value: bool | int) -> GameState:
         cuffed = (
             (value, self.cuffed[1]) if player == Player.PLAYER else (self.cuffed[0], value)
         )

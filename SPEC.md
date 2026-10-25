@@ -190,7 +190,7 @@ emptied chamber is *not* a terminal node. See §7.4.
 | Item | Effect | Confidence | Mode |
 |---|---|---|---|
 | Cigarettes | +1 HP, capped at max. May be used at max HP purely to consume the slot | `VERIFIED` | base |
-| Handcuffs | Opponent skips their next turn. Cannot be applied to an already-cuffed opponent. All cuffs clear at end of round | `VERIFIED` | base |
+| Handcuffs | Opponent skips their next turn; the cuff **stays on through the bonus turn** and clears at the following turn pass (`RoundManager.gd:308-326`; the Dealer cannot re-cuff then, `DealerIntelligence.gd:177`). Cannot be applied to an already-cuffed opponent. All cuffs clear at end of round | `VERIFIED` | base |
 | Beer | Ejects the chambered shell, revealing it as it ejects | `VERIFIED` | base |
 | Handsaw | Doubles the damage of the chambered live round (1 → 2). **Reverts once the chambered shell is fired; ejecting it with Beer does not revert it** | `VERIFIED` (`SegmentManager.gd:14-17`, `RoundManager.gd:264-273`) | base |
 | Magnifying Glass | Reveals the chambered shell | `VERIFIED` | base |
@@ -408,7 +408,7 @@ class GameState:
     max_hp:       int
     items:        tuple[ItemCounts, ItemCounts]   # <= 8 total each
     sawed:        bool                   # chambered shell deals 2 damage
-    cuffed:       tuple[bool, bool]      # skips next turn
+    cuffed:       tuple[int, int]        # 0 free, 1 skips next turn, 2 skip spent (clears at next pass)
     turn:         Player
     dealer_knows: frozenset[int]         # slot indices the Dealer has resolved
     items_used_this_turn: int            # guards the Adrenaline chain, see §7.5
@@ -452,7 +452,12 @@ Implement exactly. Ambiguity here is the second most likely source of bugs.
 
 **Turn-end rule:** a turn ends only on `SHOOT_OPPONENT`, or `SHOOT_SELF` with a
 live shell. Every item use retains the turn. When a turn passes to a cuffed
-player, clear their cuff and pass the turn back **without** them acting.
+player (cuff = 1), set the cuff to 2 (spent) and pass the turn back **without**
+them acting; the cuff still blocks a re-cuff during that bonus turn. When the turn
+next passes to a player at cuff = 2, clear it and let them act (the game's
+"break free"; `RoundManager.gd:308-326`, same for the Dealer at `:278-289` and
+`DealerIntelligence.gd:39-56`). Reloads clear both (`RemoveAllCuffsRoutine`,
+`RoundManager.gd:200`).
 
 **Empty chamber:** if the chamber empties with both players alive, the load
 ends. See §7.4.

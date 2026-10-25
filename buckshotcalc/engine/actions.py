@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from enum import IntEnum
 
 from buckshotcalc.engine.rules import Rules
-from buckshotcalc.engine.state import ChamberState, GameState, Item, Player, Shell
+from buckshotcalc.engine.state import CUFF_SPENT, ChamberState, GameState, Item, Player, Shell
 
 
 class ActionKind(IntEnum):
@@ -93,16 +93,24 @@ def _pop_slot0(state: GameState, shell: Shell) -> GameState:
 def _end_turn(state: GameState) -> GameState:
     """Pass the turn to the mover's opponent, handling the cuff bounce-back.
 
+    VERIFIED (RoundManager.gd:308-326, DealerIntelligence.gd:39-56): the cuffed
+    side's first turn is skipped and the cuff persists through the mover's
+    bonus turn; it clears only on the following turn pass (SPEC.md §3.2).
+
     A genuine turn boundary, so `items_used_this_turn` resets to 0 — including
     on the cuff bounce-back, where the mover gets a fresh turn rather than a
     continuation of the one they just ended (SPEC.md §6.1's turn-end rule).
     """
     next_player = state.turn.other
-    if state.is_cuffed(next_player):
-        # Cuff absorbs this turn pass: clear it and hand the turn straight
-        # back to the mover without the cuffed player acting.
-        state = state.with_cuffed(next_player, False)
+    cuff = state.cuffed[next_player]
+    if cuff == 1:
+        # First pass: the cuffed player skips, the mover takes a bonus turn, and
+        # the cuff STAYS (spent) so it cannot be re-applied during that turn.
+        state = state.with_cuffed(next_player, CUFF_SPENT)
         return state.with_turn(state.turn).with_items_used_this_turn(0)
+    if cuff == CUFF_SPENT:
+        # Second pass (the game's "break free"): clear it and the player acts.
+        state = state.with_cuffed(next_player, False)
     return state.with_turn(next_player).with_items_used_this_turn(0)
 
 

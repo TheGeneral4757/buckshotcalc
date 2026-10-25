@@ -45,7 +45,7 @@ from rich.text import Text
 
 from buckshotcalc.engine.rules import Rules
 from buckshotcalc.engine.solver import SearchResult
-from buckshotcalc.engine.state import GameState, Item, Player, Shell
+from buckshotcalc.engine.state import CUFF_SPENT, GameState, Item, Player, Shell
 from buckshotcalc.tui import analysis, theme
 
 # ---------------------------------------------------------------------------
@@ -396,7 +396,9 @@ def _seat_panel(vm: DashboardViewModel, player: Player, rules: Rules) -> Panel:
     flags = Text("STATUS   ", style="dim")
     parts: list[tuple[str, str]] = []
     if state.cuffed[player.value]:
-        parts.append((f"⛓ {theme.CUFFED_FLAG} — skips a turn", theme.WARNING))
+        spent = state.cuffed[player.value] == CUFF_SPENT
+        note = "breaks free next turn" if spent else "skips a turn"
+        parts.append((f"⛓ {theme.CUFFED_FLAG} — {note}", theme.WARNING))
     if moving and state.sawed:
         parts.append((f"▰ {theme.SAWED_FLAG} — the next hit is doubled", theme.LIVE))
     if not parts:

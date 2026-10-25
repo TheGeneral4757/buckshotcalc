@@ -264,7 +264,7 @@ def _entry_wasted_magnifying_glass(rules: Rules) -> CorpusEntry:
     - USE(HANDCUFFS) then SHOOT_OPPONENT (cap reached by the cuffs, so no
       further item use before the mandatory shot): dealer 3->2 (known-live
       shot). SHOOT_OPPONENT always ends the turn; the Dealer is now cuffed,
-      so the turn bounces straight back to the player (cuff cleared, cap
+      so the turn bounces straight back to the player (cuff stays, spent; cap
       reset — a genuine new turn). One known-live shell remains: the player
       shoots it too, dealer 2->1... no: 2 dealer HP already reached, so this
       SECOND shot takes dealer 2->0. Wait — walked precisely: after the first

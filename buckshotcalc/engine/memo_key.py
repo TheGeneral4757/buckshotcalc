@@ -137,8 +137,8 @@ def _field_order(w: _Widths) -> list[tuple[str, int]]:
         ("max_hp", w.w_hp),
         ("turn", 1),
         ("sawed", 1),
-        ("cuffed_player", 1),
-        ("cuffed_dealer", 1),
+        ("cuffed_player", 2),
+        ("cuffed_dealer", 2),
         ("dealer_knows_mask", w.w_mask),
         ("items_used_this_turn", w.w_cap),
     ]
@@ -254,8 +254,8 @@ def _pack_state(state: GameState, w: _Widths) -> int:
     code = _pack(code, state.max_hp, w.w_hp, "max_hp")
     code = _pack(code, int(state.turn), 1, "turn")
     code = _pack(code, int(state.sawed), 1, "sawed")
-    code = _pack(code, int(state.cuffed[0]), 1, "cuffed_player")
-    code = _pack(code, int(state.cuffed[1]), 1, "cuffed_dealer")
+    code = _pack(code, int(state.cuffed[0]), 2, "cuffed_player")
+    code = _pack(code, int(state.cuffed[1]), 2, "cuffed_dealer")
     mask = 0
     for i in state.dealer_knows:
         mask |= 1 << i
@@ -318,7 +318,7 @@ def decode(code: int, rules: Rules) -> GameState:
         max_hp=values["max_hp"],
         items=(items[0], items[1]),
         sawed=bool(values["sawed"]),
-        cuffed=(bool(values["cuffed_player"]), bool(values["cuffed_dealer"])),
+        cuffed=(values["cuffed_player"], values["cuffed_dealer"]),
         turn=Player(values["turn"]),
         dealer_knows=dealer_knows,
         items_used_this_turn=values["items_used_this_turn"],

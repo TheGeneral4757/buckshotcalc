@@ -15,6 +15,7 @@ from buckshotcalc.engine.actions import (
 )
 from buckshotcalc.engine.rules import default_rules
 from buckshotcalc.engine.state import (
+    CUFF_SPENT,
     ChamberState,
     GameState,
     Item,
@@ -417,14 +418,26 @@ def test_dealer_knows_renumbers_identically_through_shot_and_beer():
 
 
 def test_cuff_bounce_back_returns_turn_without_opponent_acting():
-    """Turn passes to a cuffed Dealer: cuff clears, turn returns to the player."""
+    """Turn passes to a cuffed Dealer: turn returns to the player, cuff stays (spent)."""
     state = make_state(
-        (None,), unknown_live=1, unknown_blank=0, cuffed=(False, True)
+        (None, None), unknown_live=1, unknown_blank=1, cuffed=(False, True)
     )
-    _, result = apply(state, Action(ActionKind.SHOOT_OPPONENT), RULES)[0]
-    assert result.turn == Player.PLAYER  # bounced straight back
-    assert result.is_cuffed(Player.DEALER) is False  # cuff consumed
-    assert result.items_used_this_turn == 0
+    for _, result in apply(state, Action(ActionKind.SHOOT_OPPONENT), RULES):
+        assert result.turn == Player.PLAYER  # bounced straight back
+        assert result.cuffed[Player.DEALER] == CUFF_SPENT  # RoundManager.gd:308-326
+        assert result.items_used_this_turn == 0
+
+
+def test_spent_cuff_blocks_recuff_then_clears_on_next_turn_pass():
+    """The bonus turn cannot re-cuff; the cuff clears at the following pass and the Dealer acts."""
+    items = (ItemCounts.of(handcuffs=1), ItemCounts.empty())
+    state = make_state(
+        (None, None, None), unknown_live=1, unknown_blank=2, items=items, cuffed=(False, CUFF_SPENT)
+    )
+    assert Action(ActionKind.USE, Item.HANDCUFFS) not in legal_actions(state, RULES)
+    for _, result in apply(state, Action(ActionKind.SHOOT_OPPONENT), RULES):
+        assert result.turn == Player.DEALER  # second pass: cuff breaks, Dealer acts
+        assert result.is_cuffed(Player.DEALER) is False
 
 
 # ---------------------------------------------------------------------------
