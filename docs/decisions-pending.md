@@ -326,6 +326,17 @@ Revisit for v2, or sooner if M6's agreement corpus or M5's Monte Carlo
 cross-check ever surfaces a real-play line where the fixed order visibly
 diverges from a rack the operator can see.
 
+**Audit examples (decompile re-read, `DealerIntelligence.gd:150-205`):** the
+loop tests one rack slot per iteration and `break`s on the first slot whose own
+item condition holds. So with the Dealer below max HP and the shell unknown,
+rack `[beer, cigarettes]` ejects a shell blind before healing, where our fixed
+list heals first. More consequentially rack `[beer, magnifying_glass]` beers
+first (`knownShell != "live"` holds while the shell is unknown), possibly
+ejecting a live shell it would have seen with the glass, whereas our order
+glasses first and then keeps a known live shell. The reverse rack
+`[magnifying_glass, beer]` matches ours. Both directions are position-dependent;
+still unmeasured.
+
 ## 10. The Dealer's own Burner Phone target index — a fixed guess, not the true draw
 
 **Status: open — and now load-bearing in two places, not one.**

@@ -1254,6 +1254,47 @@ change.
     player (the Dealer shoots itself) in the few lines where it holds a Beer
     and a known blank.*
 
+20. **Item draw details the reload model does not reproduce** — `VERIFIED`
+    game behaviour, `ASSUMED` approximation, from the decompile audit.
+    - *Per-type held caps.* `ItemManager.gd:226-232` (player) and `:349-355`
+      (Dealer) draw uniformly over the item types whose per-side held count is
+      still below `amount_active` (`amount_main` in the campaign, `amount_don`
+      in Double or Nothing). Those caps live in scene resources
+      (`AmountResource`), **not in the decompiled scripts**, so their values
+      are unverified. Today the engine draws each item uniformly **with
+      replacement** from the mode's item list (`solver._draw_items`) and has
+      no per-type cap. *Impact: unknown until the caps are read from the
+      resources; it shifts the item mix of every reload sample.*
+    - *Handsaw exclusion on the first load.* `ItemManager.gd:235-237` and
+      `:357-358` remove the handsaw from the pool when `currentRound == 0`
+      and `startingHealth == 2`. The reload table only draws for a load after
+      the first, so this never applies to it (and the operator enters the
+      first load's items by hand). It would matter only if a synthetic
+      first-load draw were ever added; `sim/montecarlo.py`'s random positions
+      are not claimed to follow it.
+    - *Heal cap.* Cigarettes and medicine cap at `roundArray[0].startingHealth`
+      (`HealthCounter.gd:127,142`; the Dealer's own checks use the same value,
+      `DealerIntelligence.gd:161,165`), i.e. the batch's HP, which is exactly
+      `GameState.max_hp` carried through every reload. Engine matches.
+    - *Carried items.* Items persist across loads of one batch, each load adds
+      2-5 more, 8 slots per side, overflow lost (`ItemManager.gd:105,125-135`).
+      That is §15.13's known blindness; unchanged.
+21. **Campaign final-batch wire cut** — `VERIFIED` game behaviour, not
+    modelled, **future milestone**. In the campaign's last batch
+    (`currentBatchIndex == 2`, non-endless) a side at 2 HP or less has its
+    wire cut and its HP forced to 1 (`HealthCounter.gd:91-105`). v1 targets
+    Double or Nothing, where this never runs; a campaign-mode solver would
+    need it in the HP transitions.
+22. **Dealer steals the player's handsaw on the coinflip** — `VERIFIED` game
+    behaviour, minor divergence. The handsaw coinflip
+    (`DealerIntelligence.gd:206-216`) counts `hasHandsaw` over the Dealer's
+    rack *including the player's items it can reach through its Adrenaline*,
+    and may then pick `handsaw` and steal it. `dealer.py`
+    `_condition_fires(HANDSAW)` only counts an unambiguous shoot-the-player
+    intent as "wants a stolen saw", so it does not model the stolen-saw
+    coinflip. *Impact: small; Double or Nothing, Dealer holds Adrenaline, the
+    player holds a saw, the Dealer holds none.*
+
 ---
 
 *MIT licensed — see LICENSE.*
