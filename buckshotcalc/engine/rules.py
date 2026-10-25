@@ -211,6 +211,7 @@ class DealerConfig:
     uses_handsaw_only_when_shooting_player: bool
     uses_beer_when_knows_blank_or_not_knows_live: bool
     beer_requires_min_shells_remaining: int
+    beer_keeps_known_blank_target: bool
     uses_inverter_only_when_knows_blank: bool
     adrenaline_requires_wanted_item_not_held: bool
     adrenaline_wants_item_with_satisfied_condition: bool
@@ -638,6 +639,7 @@ def _load_dealer(table: dict) -> DealerConfig:
         "uses_handsaw_only_when_shooting_player",
         "uses_beer_when_knows_blank_or_not_knows_live",
         "beer_requires_min_shells_remaining",
+        "beer_keeps_known_blank_target",
         "uses_inverter_only_when_knows_blank",
         "adrenaline_requires_wanted_item_not_held",
         "adrenaline_wants_item_with_satisfied_condition",
@@ -702,6 +704,7 @@ def _load_dealer(table: dict) -> DealerConfig:
         beer_requires_min_shells_remaining=_get(
             table, "beer_requires_min_shells_remaining", int, path
         ),
+        beer_keeps_known_blank_target=_get(table, "beer_keeps_known_blank_target", bool, path),
         uses_inverter_only_when_knows_blank=_get(
             table, "uses_inverter_only_when_knows_blank", bool, path
         ),

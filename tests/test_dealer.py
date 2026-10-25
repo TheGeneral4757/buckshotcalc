@@ -1091,3 +1091,45 @@ def test_corrected_win_probability_dealer_holds_glass(name, n_live, n_blank, exp
     items = (ItemCounts.empty(), ItemCounts.of(magnifying_glass=1))
     state = GameState.create(chamber, (2, 2), 3, Player.DEALER, items=items)
     assert solver.value(state) == pytest.approx(expected, abs=1e-9)
+
+
+# ---------------------------------------------------------------------------
+# Stale "self" target after a Beer on a known blank (SPEC.md §15.19)
+# ---------------------------------------------------------------------------
+
+
+def _beer_on_known_blank_state(**extra) -> GameState:
+    # Dealer knows slot 0 is blank; after the beer 3 shells remain (2L 1B), so the
+    # majority rule alone would shoot the player.
+    return make_state(
+        (Shell.BLANK, None, None, None),
+        unknown_live=2,
+        unknown_blank=1,
+        items=dealer_items(beer=1, **extra),
+        dealer_knows=frozenset({0}),
+    )
+
+
+def test_beer_on_known_blank_then_shoots_self_at_the_next_unknown_shell():
+    """DealerIntelligence.gd:170-175 + 275-276: dealerTarget stays "self" after the beer."""
+    by_seq = sequence_weights(_beer_on_known_blank_state())
+    beer = Action(ActionKind.USE, Item.BEER)
+    assert by_seq == {(beer, Action(ActionKind.SHOOT_SELF)): pytest.approx(1.0)}
+
+
+def test_stale_target_is_overwritten_by_the_handsaw_coinflip():
+    """:206-216: holding a handsaw, the post-beer shot is the majority-rule coinflip again."""
+    by_seq = sequence_weights(_beer_on_known_blank_state(handsaw=1))
+    beer = Action(ActionKind.USE, Item.BEER)
+    saw = Action(ActionKind.USE, Item.HANDSAW)
+    assert by_seq == {(beer, saw, Action(ActionKind.SHOOT_OPPONENT)): pytest.approx(1.0)}
+
+
+def test_stale_target_is_gated_by_rules_key(tmp_path):
+    with REAL_RULES_PATH.open("rb") as f:
+        data = tomllib.load(f)
+    data["dealer"]["beer_keeps_known_blank_target"] = False
+    path = tmp_path / "rules.toml"
+    path.write_text(_dump_toml(data))
+    by_seq = sequence_weights(_beer_on_known_blank_state(), load_rules(path))
+    assert by_seq == {(Action(ActionKind.USE, Item.BEER),): pytest.approx(1.0)}

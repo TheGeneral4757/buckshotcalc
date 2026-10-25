@@ -382,6 +382,7 @@ def _evaluate_from(
     start: int,
     weight: float,
     committed_target: Player | None,
+    stale_self: bool = False,
 ) -> list[DealerBranch]:
     """Walk `rules.dealer.item_priority` from index `start`, honouring config order.
 
@@ -395,8 +396,16 @@ def _evaluate_from(
     `CoinFlip()` decides the target and whether to saw *simultaneously* — this
     is exactly what threading `committed_target` through models. Left
     unchanged.
+
+    `stale_self` is the game's leftover `dealerTarget = "self"` after a Beer on
+    a shell the Dealer knew was blank (SPEC.md §15.19). It is hidden Dealer
+    state that outlives the recursive `DealerChoice`, so the rest of that
+    Dealer turn is walked atomically (`_continue_stale`) rather than handed
+    back to a caller who could not carry it. It only matters at the final
+    shot, and only while slot 0 is still unknown to the Dealer.
     """
     priority = rules.dealer.item_priority
+    stale_on = rules.dealer.beer_keeps_known_blank_target and rules.is_endless
     avail_actions = legal_actions(state, rules)
     available_use_items = {a.item for a in avail_actions if a.kind is ActionKind.USE}
 
@@ -462,9 +471,9 @@ def _evaluate_from(
             if steal is None:
                 continue
             action = Action(ActionKind.USE, Item.ADRENALINE, steal)
-            return [
-                (weight * w2, (action,), s2) for w2, s2 in apply(state, action, rules)
-            ]
+            adr = [(weight * w2, (action,), s2) for w2, s2 in apply(state, action, rules)]
+            stale = stale_self or (steal is Item.BEER and view.slots[0] is Shell.BLANK)
+            return _continue_stale(adr, rules) if stale and stale_on else adr
 
         if item not in available_use_items:
             continue
@@ -486,15 +495,22 @@ def _evaluate_from(
             # per `dealer_step`'s guard) — never by a guess about the action.
             target = 0 if item is Item.MAGNIFYING_GLASS else dealer_phone_target(state, rules)
             successor = _use_dealer_info_item(state, item, target, rules)
-            return [(weight, (action,), successor)]
+            info = [(weight, (action,), successor)]
+            return _continue_stale(info, rules) if stale_self and stale_on else info
 
-        return [(weight * w2, (action,), s2) for w2, s2 in apply(state, action, rules)]
+        used = [(weight * w2, (action,), s2) for w2, s2 in apply(state, action, rules)]
+        stale = stale_self or (item is Item.BEER and view.slots[0] is Shell.BLANK)
+        return _continue_stale(used, rules) if stale and stale_on else used
 
     # No item fired: shoot. Use the intent already committed by an earlier
     # handsaw branch if there is one; otherwise derive it fresh.
     dist: tuple[tuple[float, Player], ...]
     if committed_target is not None:
         dist = ((1.0, committed_target),)
+    elif stale_self and stale_on and view.slots[0] is None:
+        # Shoot(dealerTarget) with the target left over from the known blank
+        # (DealerIntelligence.gd:275-276), not the majority rule.
+        dist = ((1.0, Player.DEALER),)
     else:
         dist = _shot_distribution(view, rules)
 
@@ -507,6 +523,30 @@ def _evaluate_from(
         for w2, s2 in apply(state, action, rules):
             branches.append((weight * w * w2, (action,), s2))
     return branches
+
+
+def _continue_stale(branches: list[DealerBranch], rules: Rules) -> list[DealerBranch]:
+    """Extend each item-use branch with the rest of the Dealer's turn, stale target carried.
+
+    Stops at the shot (which ends the action) and at anything that ends the
+    Dealer's turn, a win, or an emptied chamber. A branch whose slot 0 the
+    Dealer already knows is left alone: its target is then view-determined, so
+    the stale one can never matter and the step stays a single action.
+    """
+    out: list[DealerBranch] = []
+    for w, acts, s in branches:
+        if (
+            acts[-1].kind is ActionKind.USE
+            and s.turn is Player.DEALER
+            and s.winner() is None
+            and not s.chamber.is_empty
+            and dealer_view(s, rules).slots[0] is None
+        ):
+            for w2, acts2, s2 in dealer_step(s, rules, stale_self=True):
+                out.append((w * w2, acts + acts2, s2))
+        else:
+            out.append((w, acts, s))
+    return out
 
 
 def _merge(branches: list[DealerBranch]) -> tuple[DealerBranch, ...]:
@@ -534,7 +574,9 @@ def _merge(branches: list[DealerBranch]) -> tuple[DealerBranch, ...]:
 # ---------------------------------------------------------------------------
 
 
-def dealer_step(state: GameState, rules: Rules) -> tuple[DealerBranch, ...]:
+def dealer_step(
+    state: GameState, rules: Rules, *, stale_self: bool = False
+) -> tuple[DealerBranch, ...]:
     """The probability-weighted distribution over the Dealer's single next action.
 
     Weights sum to 1.0. Callers (M4's solver) loop this until the turn passes
@@ -550,6 +592,8 @@ def dealer_step(state: GameState, rules: Rules) -> tuple[DealerBranch, ...]:
     depends on that value discloses it through the resulting observation (see
     the note's table). Elsewhere, `dealer_view` alone determines the Dealer's
     behaviour; our own resolved/unresolved slots never do.
+
+    `stale_self` is internal (set by `_continue_stale`): see `_evaluate_from`.
     """
     if state.turn is not Player.DEALER:
         raise ValueError("dealer_step: state.turn is not Player.DEALER")
@@ -562,16 +606,16 @@ def dealer_step(state: GameState, rules: Rules) -> tuple[DealerBranch, ...]:
         branches: list[DealerBranch] = []
         if p_live < 1.0:
             blank_state = state.with_chamber(chamber.resolve(0, Shell.BLANK))
-            branches.extend(
-                (w * (1.0 - p_live), a, s) for w, a, s in dealer_step(blank_state, rules)
-            )
+            sub = dealer_step(blank_state, rules, stale_self=stale_self)
+            branches.extend((w * (1.0 - p_live), a, s) for w, a, s in sub)
         if p_live > 0.0:
             live_state = state.with_chamber(chamber.resolve(0, Shell.LIVE))
-            branches.extend((w * p_live, a, s) for w, a, s in dealer_step(live_state, rules))
+            sub = dealer_step(live_state, rules, stale_self=stale_self)
+            branches.extend((w * p_live, a, s) for w, a, s in sub)
         return _merge(branches)
 
     view = dealer_view(state, rules)
-    return _merge(_evaluate_from(state, view, rules, 0, 1.0, None))
+    return _merge(_evaluate_from(state, view, rules, 0, 1.0, None, stale_self))
 
 
 def dealer_item_cap_reached(state: GameState, rules: Rules) -> bool:

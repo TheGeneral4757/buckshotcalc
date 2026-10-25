@@ -267,7 +267,7 @@ else:                                  # base campaign: count-blind
 | Cigarettes | Below max HP |
 | Expired Medicine | Below max HP, HP ≥ 2 (never risks killing itself), **and** it holds no cigarettes (`VERIFIED`, §15.17) |
 | Handsaw | It intends to shoot the player |
-| Beer | (It knows the shell is blank, **or** it does not know the shell is live) **and** more than one shell remains (`VERIFIED`, §15.17) |
+| Beer | (It knows the shell is blank, **or** it does not know the shell is live) **and** more than one shell remains (`VERIFIED`, §15.17). After a Beer on a *known blank* the Dealer's shot target stays "self" (see §15.19) |
 | Inverter | It **knows** the chambered shell is blank (flipping it live to shoot you) |
 | Adrenaline | The player holds an item it wants **and** it does not already hold that item |
 | Magnifying Glass | The chambered shell is unknown **and** more than one shell remains — `VERIFIED`, see §15.1 |
@@ -1236,6 +1236,23 @@ change.
     on an empty chamber, so we do not carry it (widening the key is not
     justified for a saw-then-beer-on-the-final-shell line). *Impact: nil
     unless that exact line is played.*
+
+19. **Dealer's stale target after a Beer on a known blank** — `VERIFIED` by
+    reading the decompile (`DealerIntelligence.gd`), Double or Nothing only.
+    A known blank sets `dealerTarget = "self"` (`:100-104`, `:111`, `:157`).
+    The Beer branch (`:170-175`) clears `knownShell` and `dealerKnowsShell`
+    but not `dealerTarget`, and the recursive `DealerChoice` re-derives it only
+    when the new shell is knowable (count closure `:96-105`, one shell `:107-112`,
+    a glass `:152-158`) or the handsaw coinflip overwrites it (`:206-216`).
+    Otherwise `Shoot(dealerTarget)` (`:275-276`) fires "self" at the next,
+    unknown shell, even when live shells outnumber blanks. Modelled by
+    `dealer._continue_stale` (key `dealer.beer_keeps_known_blank_target`): the
+    rest of that Dealer turn is one atomic multi-action step. *Approximation:*
+    a live session that records the Dealer's Beer and then asks for advice
+    mid-turn does not know the stale target (no state bit carries it), so it
+    falls back to the majority rule for that one shot. *Impact: favours the
+    player (the Dealer shoots itself) in the few lines where it holds a Beer
+    and a known blank.*
 
 ---
 

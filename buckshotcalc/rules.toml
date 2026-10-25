@@ -206,6 +206,13 @@ uses_beer_when_knows_blank_or_not_knows_live = true   # VERIFIED
 # more than one shell remains. Beer never
 # fires on the last shell.
 beer_requires_min_shells_remaining = 2
+# VERIFIED (_ref/buckshotroulette DealerIntelligence.gd:100-104/111/157 set dealerTarget = "self"
+# from a known blank; the beer branch :170-175 clears knownShell/dealerKnowsShell (endless only)
+# but NOT dealerTarget; the recursive DealerChoice :96-105 re-derives it only if the NEW shell
+# is knowable (count closure, size 1) and a glass or the handsaw coin-flip :206-216 overwrites it;
+# otherwise :275-276 Shoot(dealerTarget) fires "self" at the next, unknown, shell). Gated on
+# `mode.mode = "double_or_nothing"` like the other endless-only branches.
+beer_keeps_known_blank_target = true
 uses_inverter_only_when_knows_blank = true       # VERIFIED - flips it live to shoot you
 adrenaline_requires_wanted_item_not_held = true  # VERIFIED
 
