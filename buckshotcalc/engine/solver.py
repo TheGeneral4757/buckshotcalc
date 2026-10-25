@@ -534,6 +534,18 @@ class Solver:
         if self._reload_table is None:
             self._reload_table = self._compute_reload_table(progress)
 
+    def build_reload_table(self, progress: ProgressFn = None) -> None:
+        """Build (or load from the disk cache) the reload table, reporting to `progress`.
+
+        The public entry for callers that want the build itself, not a value
+        (`sim/`, the TUI's opt-in `ctrl+t`). Cancel by raising from
+        `progress`: the exception propagates out of the sweep, the worker
+        pool is terminated on the way, and no cache is written (the cache is
+        written only after the last sweep), so a stopped build leaves nothing
+        behind. It takes effect at the next progress event.
+        """
+        self._ensure_reload_table(progress)
+
     def _item_list(self) -> tuple[Item, ...]:
         items = self.rules.items.base_items
         if self.mode is GameMode.DOUBLE_OR_NOTHING:
@@ -797,7 +809,12 @@ class Solver:
         workers: int,
         progress: ProgressFn = None,
     ) -> dict[tuple[int, int, int], float]:
-        """Same fixed point, the `for key in keys` loop farmed across `workers` processes.
+        """Same fixed point, the sweep farmed across `workers` processes.
+
+        The unit of work is one (key, shell config) pair, heaviest first, so
+        no core idles behind one key's last big config; the parent recombines
+        a key's per-config parts in `_shell_configs` order (see
+        `_mp_solve_config`).
 
         Stdlib `multiprocessing` only (SPEC.md §0.1 (3)). Each
         task ships only a key and the current sweep's small snapshot dict
@@ -812,8 +829,8 @@ class Solver:
 
         This is the trade the milestone brief asks to be measured, not
         assumed: the serial path's `scratch_memo` is shared across all keys
-        within one sweep; here each key's memo lives and dies inside its own
-        worker task, so cross-key memo hits are lost and total nodes
+        within one sweep; here each worker keeps one memo for its tasks within a
+        sweep (13b), but tasks on different workers cannot share, so total nodes
         evaluated goes up. `self._last_parallel_node_count` records the
         total (summed over every sweep actually run) so the benchmark
         harness can report the size of that loss instead of guessing at it.
@@ -831,27 +848,48 @@ class Solver:
         """
         rules = self.rules
         ctx = mp.get_context("spawn")
+        configs = _shell_configs(rules.shells)
         total_node_count = 0
         started = time.perf_counter()
+        # Per-task wall time from the previous sweep, the honest weight for
+        # "heaviest first". Sweep 1 has no measurement, so it falls back to
+        # a static proxy (shells in the load x max_hp): the tree grows with
+        # both. ASSUMED proxy; only affects scheduling, never a value.
+        cost: dict[tuple[tuple[int, int, int], int], float] = {}
         with ctx.Pool(
             processes=workers, initializer=_mp_init, initargs=(rules, self.mode)
         ) as pool:
             for sweep in range(1, rules.solver.reload_max_iterations + 1):
                 snapshot = v
-                tasks = [(key, snapshot) for key in keys]
+                units = [(key, i) for key in keys for i in range(len(configs))]
+                units.sort(
+                    key=lambda u: -cost.get(
+                        u, (configs[u[1]][1] + configs[u[1]][2]) * u[0][2]
+                    )
+                )
+                tasks = [(key, i, snapshot, sweep) for key, i in units]
+                partial: dict[tuple[int, int, int], dict[int, float]] = {k: {} for k in keys}
                 new_v: dict[tuple[int, int, int], float] = {}
                 # `imap_unordered`, not `starmap`: starmap only returns once
-                # every key is done, which is precisely the blackout this
+                # every task is done, which is precisely the blackout this
                 # progress reporting exists to end. Completion order does not
-                # affect the result — the sweep's keys are independent by
-                # construction (§7.7 item 1) and `new_v` is a dict, so the
-                # bit-for-bit parity with the serial path is unaffected (and
-                # asserted by test_reload_table_parallel_matches_serial).
-                for key, value, memo_size in pool.imap_unordered(
-                    _mp_solve_key_packed, tasks, chunksize=1
+                # affect the result: a key's configs are recombined below in
+                # `_shell_configs` order, never in arrival order, so the
+                # float sum is the serial path's, bit for bit (asserted by
+                # test_reload_table_parallel_matches_serial).
+                for key, i, part, memo_size, took in pool.imap_unordered(
+                    _mp_solve_config_packed, tasks, chunksize=1
                 ):
-                    new_v[key] = value
+                    cost[(key, i)] = took
                     total_node_count += memo_size
+                    done = partial[key]
+                    done[i] = part
+                    if len(done) < len(configs):
+                        continue
+                    total = 0.0
+                    for j, (w_cfg, _live, _blank) in enumerate(configs):
+                        total += w_cfg * done[j]
+                    new_v[key] = total
                     if progress is not None:
                         progress(
                             ReloadProgress(
@@ -900,6 +938,10 @@ class Solver:
 _mp_solver: Solver | None = None
 
 
+_mp_memo: dict[int, tuple[float, bool]] = {}
+_mp_memo_sweep = 0
+
+
 def _mp_init(rules: Rules, mode: GameMode) -> None:
     """Pool initializer: build this worker's own `Solver` (SPEC.md §7.7 item 1).
 
@@ -913,57 +955,52 @@ def _mp_init(rules: Rules, mode: GameMode) -> None:
     _mp_solver = Solver(rules, mode)
 
 
-def _mp_solve_key_packed(
-    args: tuple[tuple[int, int, int], dict[tuple[int, int, int], float]],
-) -> tuple[tuple[int, int, int], float, int]:
-    """`_mp_solve_key` with its two arguments packed into one tuple.
+def _mp_solve_config_packed(
+    args: tuple[tuple[int, int, int], int, dict[tuple[int, int, int], float], int],
+) -> tuple[tuple[int, int, int], int, float, int, float]:
+    """`_mp_solve_config` with its arguments packed into one tuple (for `imap_unordered`)."""
+    return _mp_solve_config(*args)
 
-    `Pool.imap_unordered` (unlike `starmap`) passes a single argument per
-    task, and it is what lets the sweep report each key as it lands instead
-    of going silent until the whole sweep returns. Module level and trivially
-    picklable, like every other worker entry point here.
+
+def _mp_solve_config(
+    key: tuple[int, int, int],
+    cfg_index: int,
+    snapshot: dict[tuple[int, int, int], float],
+    sweep: int,
+) -> tuple[tuple[int, int, int], int, float, int, float]:
+    """One (table key, shell config) unit of one sweep, run inside a worker (SPEC.md §7.7).
+
+    Returns `s / len(draws)` for that config, where `s` accumulates the
+    config's draws in order from `0.0` exactly as the serial loop does; the
+    parent applies `total += w_cfg * part` in `_shell_configs` order, so the
+    recombined key value is bit-identical to the serial path's. Also returns
+    the memo size (the node proxy) and this task's wall time (the parent's
+    scheduling weight for the next sweep).
     """
-    return _mp_solve_key(*args)
-
-
-def _mp_solve_key(
-    key: tuple[int, int, int], snapshot: dict[tuple[int, int, int], float]
-) -> tuple[tuple[int, int, int], float, int]:
-    """One table key's contribution to one sweep, run inside a worker process.
-
-    Mirrors `Solver._reload_sweeps_serial`'s inner loop body exactly for one
-    key — same deterministic sample draw (`_draw_samples`, seeded from
-    `rules.fingerprint` plus this key, so it needs nothing shipped from the
-    parent), same config enumeration, same summation order — so the returned
-    value is bit-for-bit identical to what the serial path computes for this
-    key at this sweep. The memo used is a fresh `dict` local to this call: it
-    is discarded when the call returns, which is what keeps a worker's peak
-    memory to one key's memo rather than the union of every key it ever
-    processes.
-
-    Returns `(key, value, memo_size)` — `memo_size` (not a live node counter,
-    since `count_nodes=False` here as in the serial path) is the same proxy
-    SPEC.md §7.7's baseline table uses ("search memo for that single key"),
-    so the parallel and serial measurements are comparable.
-    """
+    t0 = time.perf_counter()
+    global _mp_memo, _mp_memo_sweep
     solver = _mp_solver
-    assert solver is not None, "_mp_solve_key called before the pool initializer ran"
+    assert solver is not None, "_mp_solve_config called before the pool initializer ran"
     rules = solver.rules
     configs = _shell_configs(rules.shells)
     hp_p, hp_d, max_hp = key
-    draws_per_config = solver._draw_samples(hp_p, hp_d, max_hp, configs)
+    _w_cfg, live, blank = configs[cfg_index]
+    draws = solver._draw_samples(hp_p, hp_d, max_hp, configs)[cfg_index]
 
     def reload_fn(hpp: int, hpd: int, mhp: int, _v=snapshot) -> float:
         return _v[(hpp, hpd, mhp)]
 
-    memo: dict[int, tuple[float, bool]] = {}
-    total = 0.0
-    for (w_cfg, live, blank), draws in zip(configs, draws_per_config, strict=True):
-        s = 0.0
-        for items_p, items_d in draws:
-            state = solver._build_reload_state(hp_p, hp_d, max_hp, live, blank, items_p, items_d)
-            val, _ = solver._expectimax(state, memo, reload_fn, count_nodes=False)
-            s += val
-        total += w_cfg * (s / len(draws))
-
-    return key, total, len(memo)
+    # Per-worker memo shared across tasks within one sweep, as the serial
+    # path shares `scratch_memo` across keys (13b). Entries depend on the
+    # sweep's snapshot, so a new sweep starts a fresh one. A value is a pure
+    # function of (state, snapshot): sharing changes cost, never the answer.
+    if _mp_memo_sweep != sweep:
+        _mp_memo, _mp_memo_sweep = {}, sweep
+    memo = _mp_memo
+    before = len(memo)
+    s = 0.0
+    for items_p, items_d in draws:
+        state = solver._build_reload_state(hp_p, hp_d, max_hp, live, blank, items_p, items_d)
+        val, _ = solver._expectimax(state, memo, reload_fn, count_nodes=False)
+        s += val
+    return key, cfg_index, s / len(draws), len(memo) - before, time.perf_counter() - t0
