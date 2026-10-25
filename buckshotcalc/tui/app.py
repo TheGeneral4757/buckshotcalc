@@ -78,7 +78,7 @@ from buckshotcalc.engine.state import (
     Player,
     Shell,
 )
-from buckshotcalc.tui import analysis, panels
+from buckshotcalc.tui import analysis, bridge, panels
 from buckshotcalc.tui.panels import SetupFields
 from buckshotcalc.tui.session import Session, SessionError
 
@@ -154,8 +154,17 @@ class BuckshotApp(App[None]):
     #container { background: transparent; }
     """
 
-    def __init__(self, rules_path: Path | None = None) -> None:
+    def __init__(
+        self,
+        rules_path: Path | None = None,
+        *,
+        listen: bool = False,
+        record: Path | None = None,
+        replay: Path | None = None,
+    ) -> None:
         super().__init__()
+        self._listen, self._record, self._replay = listen, record, replay
+        self._bridge = bridge.BridgeState()
         self.rules: Rules = load_rules(rules_path)
         self.mode = GameMode.DOUBLE_OR_NOTHING
         self.session = Session(self.rules, self.mode, _default_state(self.rules))
@@ -191,7 +200,33 @@ class BuckshotApp(App[None]):
 
     def on_mount(self) -> None:
         self.set_focus(None)
+        if self._replay is not None:
+            bridge.replay(self.session, self._replay.read_text().splitlines(), self._bridge)
+        if self._listen:
+            self.run_worker(self._run_bridge(), group="bridge")
         self._refresh()
+        self._request_solve()
+
+    # -- live bridge (docs/live-bridge.md) -----------------------------------
+
+    async def _run_bridge(self) -> None:
+        def handle(event: dict) -> bridge.Result:
+            res = bridge.apply_event(self.session, event, self._bridge)
+            self._bridge.status = res.status
+            return res
+
+        def changed() -> None:
+            self._refresh()
+            self._request_solve()
+
+        try:
+            await bridge.serve(handle, changed, record=self._record)
+        except OSError as exc:
+            self._bridge.status = f"bridge: cannot listen on {bridge.PORT} ({exc}), manual entry"
+            self._refresh()
+
+    def _accept_game_state(self) -> None:
+        self._status = bridge.accept_game_state(self.session, self._bridge)
         self._request_solve()
 
     # -- rendering (no solving happens here) -------------------------------
@@ -205,10 +240,12 @@ class BuckshotApp(App[None]):
             reload_table_missing=self._reload_table_missing,
             reload_build=self._build.describe() if self._build is not None else None,
             reload_build_stopping=self._build_cancel.is_set(),
-            degraded=self.session.degraded,
+            degraded=self.session.degraded
+            or (f"bridge paused: {self._bridge.paused} (ctrl+g accepts the game's state)"
+                if self._bridge.paused else None),
             log=self.session.recent_log(_LOG_LINES),
             prompt=self._pending.prompt if self._pending is not None else "",
-            status=self._status,
+            status=self._status or self._bridge.banner() or self._bridge.status,
             round_number=self._round_number,
             seat=Player.PLAYER,
             setup=setup,
@@ -332,6 +369,9 @@ class BuckshotApp(App[None]):
             return
         if key == "ctrl+l":
             self._reload_gun()
+            return
+        if key == "ctrl+g":
+            self._accept_game_state()
             return
         if key == "ctrl+t":
             self._toggle_reload_build()
@@ -706,7 +746,13 @@ class BuckshotApp(App[None]):
 
 
 def main() -> None:
-    BuckshotApp().run()
+    import argparse
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--replay", type=Path, help="feed a recorded bridge JSONL through the adapter")
+    ap.add_argument("--record", type=Path, help="save the live bridge stream to this JSONL file")
+    args = ap.parse_args()
+    BuckshotApp(listen=args.replay is None, record=args.record, replay=args.replay).run()
 
 
 if __name__ == "__main__":
