@@ -876,6 +876,7 @@ class Solver:
                 tasks = [(key, i, snapshot, sweep) for key, i in units]
                 partial: dict[tuple[int, int, int], dict[int, float]] = {k: {} for k in keys}
                 new_v: dict[tuple[int, int, int], float] = {}
+                tasks_done = 0
                 # `imap_unordered`, not `starmap`: starmap only returns once
                 # every task is done, which is precisely the blackout this
                 # progress reporting exists to end. Completion order does not
@@ -888,21 +889,25 @@ class Solver:
                 ):
                     cost[(key, i)] = took
                     total_node_count += memo_size
+                    tasks_done += 1
                     done = partial[key]
                     done[i] = part
-                    if len(done) < len(configs):
-                        continue
-                    total = 0.0
-                    for j, (w_cfg, _live, _blank) in enumerate(configs):
-                        total += w_cfg * done[j]
-                    new_v[key] = total
+                    if len(done) == len(configs):
+                        total = 0.0
+                        for j, (w_cfg, _live, _blank) in enumerate(configs):
+                            total += w_cfg * done[j]
+                        new_v[key] = total
+                    # Heaviest-first scheduling finishes every key's lightest
+                    # config last, so whole keys complete in one burst at the
+                    # sweep's end. Count finished tasks instead, scaled to
+                    # keys, so the number tracks the work actually done.
                     if progress is not None:
                         progress(
                             ReloadProgress(
                                 phase="key",
                                 sweep=sweep,
                                 sweeps_max=rules.solver.reload_max_iterations,
-                                keys_done=len(new_v),
+                                keys_done=tasks_done * len(keys) // len(tasks),
                                 keys_total=len(keys),
                                 elapsed_s=time.perf_counter() - started,
                                 delta=None,

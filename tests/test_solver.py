@@ -983,6 +983,22 @@ def test_reload_table_parallel_matches_serial(tmp_path):
         )
 
 
+def test_parallel_progress_counts_tasks_not_whole_keys(tmp_path):
+    """Heaviest-first tasks finish each key's lightest config last, so counting
+    completed keys sat at ~1/29 until the sweep's end. One event per finished
+    task now, scaled to keys: non-decreasing, ending at keys_total."""
+    rules = _custom_rules(tmp_path, SMALL_OVERRIDES)
+    solver = Solver(rules, GameMode.BASE)
+    solver._reload_workers = lambda: 2  # type: ignore[method-assign]
+    events = []
+    solver.build_reload_table(events.append)
+    first = [e for e in events if e.sweep == 1 and e.phase == "key"]
+    n_tasks = len(_all_reload_keys(rules)) * len(_shell_configs(rules.shells))
+    assert len(first) == n_tasks
+    done = [e.keys_done for e in first]
+    assert done == sorted(done) and done[-1] == first[-1].keys_total
+
+
 def test_odd_total_extra_shell_is_blank_by_default():
     """RoundManager.gd:148-150: live = max(1, total // 2), blank = the rest."""
     configs = _shell_configs(RULES.shells)
