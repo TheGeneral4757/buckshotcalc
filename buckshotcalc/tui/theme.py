@@ -42,3 +42,51 @@ ITEM_NONE = "·"  # an empty item slot
 
 SAWED_FLAG = "SAWED OFF"
 CUFFED_FLAG = "CUFFED"
+
+
+# -- configurable palettes (settings.py) -------------------------------------
+
+from dataclasses import dataclass, replace  # noqa: E402
+
+from rich.style import Style  # noqa: E402
+
+from buckshotcalc.tui.settings import Settings  # noqa: E402
+
+TOKENS = ("fg", "dim", "acc", "live", "blank", "good", "bad", "warn", "frame", "bg_solid")
+
+
+@dataclass(frozen=True, slots=True)
+class Palette:
+    fg: str
+    dim: str
+    acc: str
+    live: str
+    blank: str
+    good: str
+    bad: str
+    warn: str
+    frame: str
+    bg_solid: str
+
+
+AMBER = Palette("#ffb347", "#8a5a1c", "#ffd98a", "#ff6a3d", "#caa46c", "#ffe9a3",
+                "#ff6a3d", "#ffcf5a", "#b8742a", "#0d0905")
+GREEN = Palette("#7dff8a", "#2f7a38", "#d2ffd6", "#eaffec", "#4fae5a", "#b9ffbf",
+                "#eaffec", "#b8ff6a", "#2f7a38", "#050b06")
+# Live is the brightest, filled glyph; blank is a dull rose drawn hollow.
+RED = Palette("#ff5a5f", "#7a2a30", "#ffb3b8", "#ffe6e8", "#b0505a", "#ffc2c7",
+              "#ff2d3a", "#ffa07a", "#a8323c", "#0a0405")
+PRESETS = {"amber": AMBER, "green": GREEN, "red": RED}
+
+
+def palette_for(s: Settings) -> Palette:
+    if s.palette == "custom":
+        return replace(AMBER, **{k: v for k, v in s.custom if k in TOKENS})
+    return PRESETS.get(s.palette, AMBER)
+
+
+def style(s: Settings, token: str, *, bold: bool = False) -> Style:
+    """Rich style for a palette token; a background only in 'solid' mode."""
+    p = palette_for(s)
+    bg = p.bg_solid if s.background == "solid" else None
+    return Style(color=getattr(p, token), bgcolor=bg, bold=bold)
