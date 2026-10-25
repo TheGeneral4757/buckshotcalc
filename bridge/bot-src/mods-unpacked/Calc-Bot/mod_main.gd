@@ -27,6 +27,25 @@ var _pf_last := 0
 
 func _init() -> void:
 	ModLoaderMod.add_hook(h_out_of_health, S + "RoundManager.gd", "OutOfHealth")
+	ModLoaderMod.add_hook(h_dealer_turn, S + "DealerIntelligence.gd", "BeginDealerTurn")
+	ModLoaderMod.add_hook(h_dealer_turn, S + "DealerIntelligence.gd", "DealerCheckHandCuffs")
+	ModLoaderMod.add_hook(h_player_turn, S + "RoundManager.gd", "BeginPlayerTurn")
+	ModLoaderMod.add_hook(h_spawn, S + "ShellSpawner.gd", "SpawnShells")
+
+# The game leaves the player's item flags set while the dealer plays, so a click-bot would use items
+# out of turn (a human cannot: no cursor). Track whose turn it is the way the probe does.
+var _dealer_turn := false
+func h_dealer_turn(chain: ModLoaderHookChain):
+	_dealer_turn = true
+	return await chain.execute_next_async([])
+
+func h_player_turn(chain: ModLoaderHookChain):
+	_dealer_turn = false
+	return await chain.execute_next_async([])
+
+func h_spawn(chain: ModLoaderHookChain, n: int, lives: int, blanks: int, shuffling: bool):
+	_dealer_turn = false
+	return await chain.execute_next_async([n, lives, blanks, shuffling])
 
 func h_out_of_health(chain: ModLoaderHookChain, who: String):
 	if _bot and who == "player": _bot_dead_at = Time.get_ticks_msec()
@@ -190,6 +209,7 @@ func _bot_play(tree: SceneTree) -> void:
 			im.call("InteractWith", "text dealer" if target == "dealer" else "text you")
 			return
 	# 5) player's turn: maybe use an item, else grab the shotgun
+	if _dealer_turn: return
 	for b in bs:
 		if b.get("interactionAlias") == "shotgun" and b.get("interactionAllowed"):
 			var usable := []
