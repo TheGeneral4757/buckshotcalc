@@ -1297,6 +1297,16 @@ change.
     intent as "wants a stolen saw", so it does not model the stolen-saw
     coinflip. *Impact: small; Double or Nothing, Dealer holds Adrenaline, the
     player holds a saw, the Dealer holds none.*
+23. **Dealer knowledge after an Inverter on a shell it knew by counting** —
+    `ASSUMED`. The Dealer's *own* Inverter fires only on a shell it knows is
+    blank, so `dealer.py` records slot 0 in `dealer_knows` after it (fixed
+    2026-10-25; before, a count-only belief was lost on the flip and the
+    Dealer shot itself with its own live shell). Open: when the **player**
+    inverts a shell the Dealer knew only by counting (e.g. every remaining
+    shell blank), does the Dealer still know it, now live? The engine says
+    no (it falls back to the public counts). *Impact: small, favours the
+    player; check `DealerIntelligence.gd` for whether the Dealer reads the
+    player's Inverter.*
 
 ---
 

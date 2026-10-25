@@ -471,7 +471,10 @@ def _evaluate_from(
             if steal is None:
                 continue
             action = Action(ActionKind.USE, Item.ADRENALINE, steal)
-            adr = [(weight * w2, (action,), s2) for w2, s2 in apply(state, action, rules)]
+            adr = [
+                (weight * w2, (action,), _knows_inverted(s2, steal))
+                for w2, s2 in apply(state, action, rules)
+            ]
             stale = stale_self or (steal is Item.BEER and view.slots[0] is Shell.BLANK)
             return _continue_stale(adr, rules) if stale and stale_on else adr
 
@@ -498,7 +501,10 @@ def _evaluate_from(
             info = [(weight, (action,), successor)]
             return _continue_stale(info, rules) if stale_self and stale_on else info
 
-        used = [(weight * w2, (action,), s2) for w2, s2 in apply(state, action, rules)]
+        used = [
+            (weight * w2, (action,), _knows_inverted(s2, item))
+            for w2, s2 in apply(state, action, rules)
+        ]
         stale = stale_self or (item is Item.BEER and view.slots[0] is Shell.BLANK)
         return _continue_stale(used, rules) if stale and stale_on else used
 
@@ -523,6 +529,18 @@ def _evaluate_from(
         for w2, s2 in apply(state, action, rules):
             branches.append((weight * w * w2, (action,), s2))
     return branches
+
+
+def _knows_inverted(state: GameState, item: Item) -> GameState:
+    """After its own Inverter the Dealer knows slot 0 is live (SPEC.md §3.3, §5.2).
+
+    It only inverts a shell it knows is blank. That knowledge may have come
+    from public counting rather than `dealer_knows`, and the flip breaks the
+    count, so it is recorded here or `dealer_view` forgets it.
+    """
+    if item is not Item.INVERTER:
+        return state
+    return state.with_dealer_knows(state.dealer_knows | {0})
 
 
 def _continue_stale(branches: list[DealerBranch], rules: Rules) -> list[DealerBranch]:

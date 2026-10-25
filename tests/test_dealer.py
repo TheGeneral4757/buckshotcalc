@@ -522,6 +522,24 @@ def test_inverter_does_not_fire_when_knows_live():
     assert action != Action(ActionKind.USE, Item.INVERTER)
 
 
+def test_inverter_known_by_counting_leaves_dealer_knowing_live():
+    """All shells blank: the Dealer knows slot 0 by counting, not `dealer_knows`.
+    After its Inverter it must still know slot 0 (now live) and shoot us, not
+    fall back to the majority rule on the broken count and shoot itself."""
+    state = make_state(
+        (Shell.BLANK, Shell.BLANK, Shell.BLANK),
+        unknown_live=0,
+        unknown_blank=0,
+        items=dealer_items(inverter=1),
+    )
+    action, branches = only_action(state)
+    assert action == Action(ActionKind.USE, Item.INVERTER)
+    (_, _, successor), = branches
+    assert dealer_view(successor, RULES).slots[0] is Shell.LIVE
+    next_action, _ = only_action(successor)
+    assert next_action == Action(ActionKind.SHOOT_OPPONENT)
+
+
 def test_handsaw_fires_when_deterministically_shooting_player():
     state = make_state(
         (Shell.LIVE,),
