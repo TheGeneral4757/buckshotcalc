@@ -67,6 +67,10 @@ class BridgeState:
     adrenaline: bool = False  # adrenaline seen, stolen item still to come
     ended: bool = False
     skip_sync: bool = False  # the next sync is mid cuff-skip (game turn lags the engine's)
+    # The game breaks a skipped seat's cuffs ~1.4s into that seat's NEXT turn, after the `turn`
+    # event and its sync: that one sync still reports the seat cuffed, the engine cleared it.
+    cuff_seat: str | None = None  # seat that skipped on cuffs, until its next turn begins
+    break_seat: str | None = None  # seat whose cuffed flag the next sync may still show stale
     status: str = ""
 
     def banner(self) -> str:
@@ -193,6 +197,9 @@ def _dispatch(session: Session, e: dict, bs: BridgeState, ev: str) -> Result:
             bs.skip_sync = False
             return Result("sync during cuff skip, checked at the next turn")
         diffs = _diffs(session, e)
+        if bs.break_seat:
+            diffs = [d for d in diffs if not d[0].startswith(f"{bs.break_seat} cuffed")]
+            bs.break_seat = None
         if not diffs:
             bs.paused = None
             return Result("in sync")
@@ -205,6 +212,10 @@ def _dispatch(session: Session, e: dict, bs: BridgeState, ev: str) -> Result:
         # The engine already passed the turn when the shot/item resolved; the `sync` that
         # follows is the check. A repeated announcement is therefore a no-op.
         bs.skip_sync = bool(e.get("cuffed_skip"))
+        if bs.skip_sync:
+            bs.cuff_seat = e.get("who")
+        elif e.get("who") == bs.cuff_seat:
+            bs.break_seat, bs.cuff_seat = bs.cuff_seat, None
         return Result("turn")
     if ev == "end":
         return _end(session, e, bs)

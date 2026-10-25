@@ -248,10 +248,10 @@ def test_replay_recorded_game():
     lines = FIXTURE.read_text().splitlines()
     res, firsts = _replay(lines)
     assert len(res) == len(lines) and sum(x.applied for x in res) > 40
-    # Known engine/Session divergences (see the bridge report): 40 and 80 are an Inverter on an
-    # unresolved shell (the observed shell pops the pre-flip pool), 65 is the handsaw staying
-    # armed across a beer-emptied reload (game damage 2, SPEC resets it). Each load recovers.
-    assert firsts == [40, 65, 80]
+    # The only pause left is seq 46: the bot used Adrenaline (seq 43) on an EMPTY dealer table, the
+    # game spends it for nothing, and the engine has no such action (rules divergence, not an
+    # adapter bug). The old Inverter (40, 80), saw-carry (65) and stale-cuff (42) pauses are fixed.
+    assert firsts == [46]
 
 
 def test_replay_from_the_last_clean_load_never_pauses():
