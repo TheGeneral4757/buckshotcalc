@@ -393,6 +393,41 @@ there is no non-uniformity to model here. The fixed index-1 choice is
 therefore still purely our approximation of a uniform private draw; this
 decision stays open and unchanged.
 
+## 14. The item-use cap: a false warning, and a memo key it fragments
+
+**Status: measured 2026-10-25, not applied. Waiting on the operator.**
+
+The operator saw "SEARCH CAP REACHED" mid-round, plus a long think. The cap is
+`[solver] max_items_per_turn = 6` (ASSUMED, ours; SPEC.md §7.5, §15.5). Items
+are finite (each use consumes one), so the search terminates without it.
+
+Measured on 24 random Double or Nothing positions (stub reload table, single
+process each, cap 6 vs cap 16, which no rack can reach):
+
+| | result |
+|---|---|
+| positions where cap 6 bound | 10 of 23 finished |
+| value change at cap 16 | 0.0 in every position |
+| top move change at cap 16 | none |
+| cost change at cap 16 | -15% to +20% nodes/time, typically +1% |
+| heavy racks (6-8 items a side) | 2 s - 48 s; one over 90 s at either cap |
+
+`items_used_this_turn` is packed into the memo key only to serve the cap.
+Decoding the memo after a cap-16 solve and zeroing that field leaves
+**0.38-0.63** of the entries distinct (4 heavy positions), so dropping the cap
+*and* the field from the key would cut heavy-rack searches roughly 1.6-2.6x.
+
+Options:
+- **a. Do nothing.** Warning stays; numbers are already exact in practice.
+- **b. Raise the cap to 16.** Warning never fires. Edits `rules.toml`, so the
+  fingerprint changes and the reload table must be rebuilt (the hour-plus,
+  every-core build).
+- **c. Remove the cap and drop `items_used_this_turn` from the memo key.**
+  Same rebuild, plus SPEC §7.5 and `memo_key` changes; the 1.6-2.6x speed-up
+  also applies to the rebuild itself.
+
+Recommendation: **c**, run the rebuild when the operator says go.
+
 ## 12. Warm-starting the fixed point from a cheaper table — unbuilt
 
 **Status: approved for implementation by the operator, 2026-10-24, as part
