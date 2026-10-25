@@ -23,7 +23,9 @@ different quantity and the whole comparison would be meaningless. See
 from __future__ import annotations
 
 import argparse
+import hashlib
 import math
+import multiprocessing as mp
 import random
 import statistics
 import time
@@ -35,7 +37,7 @@ from pathlib import Path
 from buckshotcalc.engine.actions import apply
 from buckshotcalc.engine.dealer import dealer_step
 from buckshotcalc.engine.rules import Rules
-from buckshotcalc.engine.solver import Solver
+from buckshotcalc.engine.solver import ProgressFn, Solver
 from buckshotcalc.engine.state import (
     ChamberState,
     GameMode,
@@ -469,6 +471,63 @@ def random_position(rules: Rules, mode: GameMode, rng: random.Random) -> GameSta
 # ---------------------------------------------------------------------------
 
 
+def _derive_seed(seed: int, index: int) -> int:
+    """An independent rollout seed for position `index`, from `(seed, index)` only.
+
+    sha256, not `hash()` (salted per process for strings) and not
+    `seed + index` (adjacent Mersenne-Twister seeds are fine in practice but
+    this costs nothing). Stable across interpreters, platforms and worker
+    counts, which is what makes `validate` independent of `workers`.
+    """
+    digest = hashlib.sha256(f"buckshotcalc.montecarlo:{seed}:{index}".encode()).digest()
+    return int.from_bytes(digest[:8], "big")
+
+
+def _check_position(
+    solver: Solver, rules: Rules, mode: GameMode, trials: int, state: GameState, seed: int
+) -> Discrepancy:
+    """One position's predicted value against `trials` rollouts (SPEC.md §12.1)."""
+    result = rollout(
+        state, rules, solver, random.Random(seed), trials, reload_mode=ReloadMode.TABLE, mode=mode
+    )
+    return Discrepancy(
+        state=state,
+        predicted=solver.value(state),
+        empirical=result.empirical,
+        trials=trials,
+        stderr=result.stderr,
+    )
+
+
+#: Per-worker context, set once by `_mc_init` (same pattern as
+#: `engine.solver._mp_init`). Module level so "spawn" can pickle the entry
+#: points; nothing here runs at import time, so re-importing this module in a
+#: worker is safe.
+_mc_ctx: tuple[Solver, Rules, GameMode, int] | None = None
+
+
+def _mc_init(
+    rules: Rules, mode: GameMode, table: dict[tuple[int, int, int], float], trials: int
+) -> None:
+    """Pool initializer: this worker's own `Solver`, seeded with the parent's reload table.
+
+    The table (29 floats at shipped scale) rides in `initargs` rather than
+    being read from the disk cache, so workers never build it themselves —
+    even when `solver.reload_table_cache` is false.
+    """
+    global _mc_ctx
+    solver = Solver(rules, mode)
+    solver._reload_table = table
+    _mc_ctx = (solver, rules, mode, trials)
+
+
+def _mc_task(args: tuple[int, GameState, int]) -> tuple[int, Discrepancy]:
+    index, state, seed = args
+    assert _mc_ctx is not None, "_mc_task called before the pool initializer ran"
+    solver, rules, mode, trials = _mc_ctx
+    return index, _check_position(solver, rules, mode, trials, state, seed)
+
+
 def validate(
     rules: Rules,
     mode: GameMode,
@@ -477,15 +536,28 @@ def validate(
     trials: int,
     seed: int,
     progress: Callable[[int, int, float], None] | None = None,
+    workers: int | None = None,
+    reload_progress: ProgressFn = None,
 ) -> tuple[Discrepancy, ...]:
     """`positions` random positions, each cross-checked at `trials` rollouts.
 
-    A single `random.Random(seed)` is threaded through position generation
-    and every rollout, so the entire run — including the sampled sequence,
-    not merely the tally — is reproducible from `seed` alone. Uses
-    `ReloadMode.TABLE` (the default), matching SPEC.md §12.1's acceptance
-    check, which validates the search rather than the reload table (see
-    `measure_reload_carryover_bias` for the latter).
+    All positions are generated first, serially, from `random.Random(seed)`;
+    position `i`'s rollouts then use their own generator seeded from
+    `(seed, i)` (`_derive_seed`). So the result depends on `seed` alone —
+    not on `workers`, scheduling or completion order — and positions are
+    farmed to a stdlib `multiprocessing` "spawn" pool, one `Solver` per
+    worker. **The random stream differs from the pre-parallel harness**
+    (which threaded one generator through everything); the same seed gives
+    different positions' rollouts than before, though the statistics are the
+    same. Uses `ReloadMode.TABLE` (the default), matching SPEC.md §12.1's
+    acceptance check, which validates the search rather than the reload
+    table (see `measure_reload_carryover_bias` for the latter).
+
+    The reload table is built (or loaded from the disk cache) once in this
+    process before any worker starts, and handed to the workers directly.
+    `workers` defaults to `Solver._reload_workers()` (rules.solver.reload_workers
+    / BUCKSHOTCALC_RELOAD_WORKERS / cpu_count), capped at `positions`;
+    `<= 1` runs in-process with no pool.
 
     Returned sorted **worst-first by `sigma`** (SPEC.md §12.1's own framing:
     at 100k trials the standard error is ~0.0016, so an absolute gap of 0.01
@@ -496,32 +568,44 @@ def validate(
     ordering for the milestone report, which the M5 brief asks be reported
     alongside this one.
 
-    `progress`, if given, is called after each position with
-    `(positions_done, positions_total, elapsed_s)`. This is a long run at
-    §12.1's mandated scale — 100 positions x 100k trials — and a harness that
-    goes silent for hours cannot be told apart from one that has hung. Like
-    the reload build's `ReloadProgress`, this reports facts only; the
-    estimate is the caller's to make and print.
+    `progress`, if given, is called as each position finishes (out of order
+    when parallel) with `(positions_done, positions_total, elapsed_s)`. This
+    is a long run at §12.1's mandated scale — 100 positions x 100k trials —
+    and a harness that goes silent for hours cannot be told apart from one
+    that has hung. Like the reload build's `ReloadProgress`, this reports
+    facts only; the estimate is the caller's to make and print.
+    `reload_progress` is forwarded to the one-off table build, if any.
     """
     rng = random.Random(seed)
     solver = Solver(rules, mode)
-    out: list[Discrepancy] = []
+    solver.build_reload_table(reload_progress)
+    table = solver._reload_table
+    assert table is not None
+    states = [random_position(rules, mode, rng) for _ in range(positions)]
+    tasks = [(i, st, _derive_seed(seed, i)) for i, st in enumerate(states)]
+    n_workers = solver._reload_workers() if workers is None else workers
+    n_workers = min(n_workers, positions)
+
+    results: dict[int, Discrepancy] = {}
     started = time.perf_counter()
-    for _ in range(positions):
-        state = random_position(rules, mode, rng)
-        predicted = solver.value(state)
-        result = rollout(state, rules, solver, rng, trials, reload_mode=ReloadMode.TABLE, mode=mode)
-        out.append(
-            Discrepancy(
-                state=state,
-                predicted=predicted,
-                empirical=result.empirical,
-                trials=trials,
-                stderr=result.stderr,
-            )
-        )
+
+    def _done(index: int, d: Discrepancy) -> None:
+        results[index] = d
         if progress is not None:
-            progress(len(out), positions, time.perf_counter() - started)
+            progress(len(results), positions, time.perf_counter() - started)
+
+    if n_workers <= 1:
+        for i, st, sd in tasks:
+            _done(i, _check_position(solver, rules, mode, trials, st, sd))
+    else:
+        ctx = mp.get_context("spawn")
+        with ctx.Pool(
+            processes=n_workers, initializer=_mc_init, initargs=(rules, mode, table, trials)
+        ) as pool:
+            for i, d in pool.imap_unordered(_mc_task, tasks, chunksize=1):
+                _done(i, d)
+    # Index order first, so sigma ties sort the same whatever the completion order.
+    out = [results[i] for i in range(positions)]
     return tuple(sorted(out, key=lambda d: d.sigma, reverse=True))
 
 
@@ -888,6 +972,12 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--mode", choices=["base", "don"], default="base")
     parser.add_argument("--rules", type=str, default=None, help="path to an alternate rules.toml")
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        help="worker processes (default: as for the reload build; 1 = in-process)",
+    )
     parser.add_argument("--top", type=int, default=10, help="how many worst positions to print")
     args = parser.parse_args()
 
@@ -897,33 +987,54 @@ def main() -> None:
     rules = load_rules(Path(args.rules)) if args.rules else default_rules()
     mode = GameMode.BASE if args.mode == "base" else GameMode.DOUBLE_OR_NOTHING
 
-    print(
-        f"validate: positions={args.positions} trials={args.trials} "
-        f"seed={args.seed} mode={mode.name} rules={args.rules or '(default)'}"
+    from buckshotcalc.sim.reload_bench import (
+        _fmt_duration,
+        _hms,
+        _ProgressPrinter,
+        eta_text,
+        header_line,
     )
-    if not Solver(rules, mode).has_cached_reload_table():
-        print(
-            "NOTE: no cached reload table for this rules fingerprint. The "
-            "§7.4 fixed point will be built first (parallel across table "
-            "keys since M8.5) and cached to disk; this run blocks until it "
-            "finishes. Subsequent runs against the same rules.toml reuse it."
-        )
 
-    from buckshotcalc.sim.reload_bench import _fmt_duration
+    solver = Solver(rules, mode)
+    workers = args.workers if args.workers is not None else solver._reload_workers()
+    workers = max(1, min(workers, args.positions))
+    reload_progress = None
+    if not solver.has_cached_reload_table():
+        # validate() builds it once in this process before any worker starts.
+        print(
+            header_line(
+                "reload build",
+                mode.name,
+                f"{rules.solver.reload_item_draw_samples} samples",
+                f"{solver._reload_workers()} workers",
+            ),
+            flush=True,
+        )
+        reload_progress = _ProgressPrinter()
+    print(
+        header_line(
+            "validate",
+            mode.name,
+            f"{args.positions} positions",
+            f"{args.trials} trials",
+            f"seed {args.seed}",
+            f"{workers} workers",
+        ),
+        flush=True,
+    )
 
     last = [0.0]
 
     def _progress(done: int, total: int, elapsed: float) -> None:
-        # Throttled to ~15s, like the reload build's printer. Positions cost
-        # roughly the same, so elapsed-per-position extrapolates honestly —
-        # there is no convergence rate to estimate here.
-        if elapsed - last[0] < 15.0 and done != total:
+        # Positions cost roughly the same, so elapsed-per-position
+        # extrapolates honestly; there is no convergence rate to estimate.
+        if elapsed - last[0] < 30.0 and done != total:
             return
         last[0] = elapsed
         remaining = (total - done) * (elapsed / max(1, done))
         print(
-            f"  {done}/{total} positions, {_fmt_duration(elapsed)} in, "
-            f"ETA ~{_fmt_duration(remaining)}",
+            f"[{_hms(time.time())}] {f'{done}/{total}':>7} positions  "
+            f"{_fmt_duration(elapsed)} in  ETA {eta_text(remaining, time.time())}",
             flush=True,
         )
 
@@ -934,27 +1045,27 @@ def main() -> None:
         trials=args.trials,
         seed=args.seed,
         progress=_progress,
+        workers=workers,
+        reload_progress=reload_progress,
     )
     by_error = sorted_by_error(discrepancies)
 
-    print(f"\n-- worst {args.top} by sigma (statistical significance) --")
-    for d in discrepancies[: args.top]:
-        print(
-            f"  predicted={d.predicted:.4f} empirical={d.empirical:.4f} "
-            f"error={d.error:.4f} sigma={d.sigma:.2f} trials={d.trials}"
-        )
+    def _table(title: str, rows: Sequence[Discrepancy]) -> None:
+        print(f"\n-- {title} --")
+        print(f"  {'predicted':>9}  {'empirical':>9}  {'error':>7}  {'sigma':>6}  {'trials':>7}")
+        for d in rows:
+            print(
+                f"  {d.predicted:>9.4f}  {d.empirical:>9.4f}  {d.error:>7.4f}  "
+                f"{d.sigma:>6.2f}  {d.trials:>7}"
+            )
 
-    print(f"\n-- worst {args.top} by raw absolute error --")
-    for d in by_error[: args.top]:
-        print(
-            f"  predicted={d.predicted:.4f} empirical={d.empirical:.4f} "
-            f"error={d.error:.4f} sigma={d.sigma:.2f} trials={d.trials}"
-        )
+    _table(f"worst {args.top} by sigma (statistical significance)", discrepancies[: args.top])
+    _table(f"worst {args.top} by raw absolute error", by_error[: args.top])
 
     n_fail = sum(1 for d in discrepancies if d.error >= 0.01)
     print(
-        f"\n{n_fail}/{len(discrepancies)} positions have |predicted - empirical| >= 0.01 "
-        "(SPEC.md §12.1 acceptance requires 0)"
+        f"\n{'PASS' if n_fail == 0 else 'FAIL'}: {n_fail}/{len(discrepancies)} positions have "
+        "|predicted - empirical| >= 0.01 (SPEC.md §12.1 acceptance requires 0)"
     )
 
 

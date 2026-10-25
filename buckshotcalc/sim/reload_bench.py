@@ -26,12 +26,15 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import math
 import os
+import platform
 import resource
 import time
+from collections.abc import Callable
 
 from buckshotcalc.engine.rules import Rules, default_rules
-from buckshotcalc.engine.solver import Solver, _shell_configs
+from buckshotcalc.engine.solver import Solver, _cache_path, _shell_configs
 from buckshotcalc.engine.state import GameMode
 
 _MODE_BY_NAME = {"base": GameMode.BASE, "don": GameMode.DOUBLE_OR_NOTHING}
@@ -66,8 +69,38 @@ def _fmt_duration(seconds: float) -> str:
     return f"{hours}h {minutes:02d}m"
 
 
+def _fmt_eta(seconds: float) -> str:
+    """Remaining time rounded for an ETA: `45s` / `9m` / `2h 05m`."""
+    seconds = max(0.0, seconds)
+    if seconds < 90:
+        return f"{seconds:.0f}s"
+    minutes = round(seconds / 60)
+    if minutes < 90:
+        return f"{minutes}m"
+    return f"{minutes // 60}h {minutes % 60:02d}m"
+
+
+def _hms(epoch: float) -> str:
+    return time.strftime("%H:%M:%S", time.localtime(epoch))
+
+
+def eta_text(remaining_s: float, now: float) -> str:
+    """`~9m (11:47)`: the remaining duration plus the wall-clock finish time."""
+    return f"~{_fmt_eta(remaining_s)} ({time.strftime('%H:%M', time.localtime(now + remaining_s))})"
+
+
+def header_line(title: str, *fields: str) -> str:
+    """`reload build  BASE  29 keys  ...  CPython`: two spaces between fields."""
+    return "  ".join([title, *fields, platform.python_implementation()])
+
+
 class _ProgressPrinter:
-    """Turns `ReloadProgress` facts into a running completion estimate.
+    """Turns `ReloadProgress` facts into an aligned, scrolling build log.
+
+    One row per finished sweep, plus (for sweeps longer than `every`
+    seconds) an in-sweep row at most once per `every` seconds. Timestamps and
+    durations come from `clock`, not from `elapsed_s`: a warm-start build may
+    restart that counter, and this keeps every row correct either way.
 
     Two independent unknowns have to be estimated, and they are estimated
     differently because they behave differently:
@@ -84,15 +117,27 @@ class _ProgressPrinter:
        that stops falling (`r >= 1`) reports "unknown" rather than a
        comforting number.
 
-    Printing is throttled to `every` seconds so a long sweep stays visible
-    without burying the sweep lines that actually matter.
+    Events carrying a non-"main" `stage` (a preliminary coarse build) get a
+    sub-header row when the stage changes and their own sweep statistics.
     """
 
-    def __init__(self, every: float = 15.0) -> None:
+    def __init__(
+        self,
+        every: float = 60.0,
+        *,
+        clock: Callable[[], float] = time.time,
+        emit: Callable[[str], None] | None = None,
+    ) -> None:
         self._every = every
-        self._last_print = 0.0
-        self._sweep_end_times: list[float] = []
+        self._clock = clock
+        self._emit = emit or (lambda line: print(line, flush=True))
+        self._stage = "main"
+        self._mark = clock()  # when the current sweep started
+        self._last_print = self._mark
+        self._durations: list[float] = []
         self._deltas: list[float] = []
+        self.sweeps = 0  # sweeps run in the final stage
+        self.converged = False
 
     def _sweeps_left(self, delta: float, tolerance: float) -> float | None:
         if delta < tolerance:
@@ -102,53 +147,55 @@ class _ProgressPrinter:
         prev, cur = self._deltas[-2], self._deltas[-1]
         if prev <= 0 or cur <= 0 or cur >= prev:
             return None  # not converging (yet): refuse to guess
-        import math
+        return math.log(tolerance / cur) / math.log(cur / prev)
 
-        r = cur / prev
-        return math.log(tolerance / cur) / math.log(r)
+    def _row(self, now: float, sweep: int, middle: str, tail: str) -> None:
+        self._emit(f"[{_hms(now)}] sweep {sweep:<3} {middle}  {tail}")
 
     def __call__(self, p) -> None:
+        now = self._clock()
+        stage = getattr(p, "stage", "main")
+        if stage != self._stage:
+            self._stage = stage
+            self._durations, self._deltas = [], []
+            self._mark = self._last_print = now
+            self._emit(f"── {stage} ──")
+
         if p.phase == "key":
-            now = p.elapsed_s
             if now - self._last_print < self._every:
                 return
             self._last_print = now
-            sweep_elapsed = now - (self._sweep_end_times[-1] if self._sweep_end_times else 0.0)
-            per_key = sweep_elapsed / max(1, p.keys_done)
-            remaining = (p.keys_total - p.keys_done) * per_key
-            print(
-                f"  sweep {p.sweep}: {p.keys_done}/{p.keys_total} keys, "
-                f"{_fmt_duration(sweep_elapsed)} in, ~{_fmt_duration(remaining)} "
-                f"left in this sweep",
-                flush=True,
-            )
+            keys = f"{p.keys_done}/{p.keys_total} keys"
+            self._row(now, p.sweep, f"{keys:>10}", f"{_fmt_duration(now - self._mark)} in")
             return
 
         # phase == "sweep"
-        sweep_time = p.elapsed_s - (self._sweep_end_times[-1] if self._sweep_end_times else 0.0)
-        self._sweep_end_times.append(p.elapsed_s)
+        self.sweeps = p.sweep
+        self.converged = p.delta < p.tolerance
+        self._durations.append(now - self._mark)
         self._deltas.append(p.delta)
-        self._last_print = p.elapsed_s
-
-        avg_sweep = p.elapsed_s / len(self._sweep_end_times)
         left = self._sweeps_left(p.delta, p.tolerance)
         if left is None:
-            eta = "ETA unknown (need one more sweep to measure the decay rate)"
+            eta = "—"
         elif left <= 0:
-            eta = "converged"
+            eta = "done"
         else:
             capped = min(left, p.sweeps_max - p.sweep)
-            eta = (
-                f"~{left:.0f} sweeps left, ETA ~{_fmt_duration(capped * avg_sweep)}"
-            )
+            eta = eta_text(capped * sum(self._durations) / len(self._durations), now)
             if left > p.sweeps_max - p.sweep:
-                eta += f" (would exceed the {p.sweeps_max}-sweep cap)"
-        print(
-            f"sweep {p.sweep}/{p.sweeps_max} done in {_fmt_duration(sweep_time)} "
-            f"(total {_fmt_duration(p.elapsed_s)}) | residual {p.delta:.2e} "
-            f"vs tol {p.tolerance:.0e} | {eta}",
-            flush=True,
+                eta += f" at the {p.sweeps_max}-sweep cap"
+        self._row(
+            now,
+            p.sweep,
+            f"{_fmt_duration(self._durations[-1]):>6}",
+            f"residual {p.delta:.2e}  ETA {eta}",
         )
+        self._mark = self._last_print = now
+
+    def summary(self, total_s: float, cached: str | None) -> str:
+        """The closing line: converged or not, sweeps, total time, cache path."""
+        state = "converged" if self.converged else "NOT converged"
+        return f"{state}  {self.sweeps} sweeps  {_fmt_duration(total_s)}  cached {cached or 'no'}"
 
 
 def _build_rules(rules: Rules, samples: int | None) -> Rules:
@@ -297,16 +344,22 @@ def main() -> None:
             return
         workers = args.workers if args.workers is not None else solver._reload_workers()
         print(
-            f"building: mode={game_mode.name} keys={len(_reload_keys(rules))} "
-            f"samples={rules.solver.reload_item_draw_samples} workers={workers}",
+            header_line(
+                "reload build",
+                game_mode.name,
+                f"{len(_reload_keys(rules))} keys",
+                f"{rules.solver.reload_item_draw_samples} samples",
+                f"{workers} workers",
+            ),
             flush=True,
         )
+        printer = _ProgressPrinter()
         start = time.perf_counter()
-        solver._ensure_reload_table(progress=_ProgressPrinter())
-        elapsed = time.perf_counter() - start
-        print(f"wall_time_s={elapsed:.3f}")
+        solver.build_reload_table(progress=printer)
+        cached = _cache_path(rules, game_mode)
+        where = str(cached) if solver.has_cached_reload_table() else None
+        print(printer.summary(time.perf_counter() - start, where))
         print(f"peak_rss_mb={_peak_rss_mb():.1f}")
-        print(f"cached={solver.has_cached_reload_table()}")
         return
 
     rules = _rules_without_cache(default_rules(), args.samples)
@@ -330,7 +383,15 @@ def main() -> None:
     else:
         workers = Solver(rules, game_mode)._reload_workers()
     elapsed, peak_mb, table, node_count = bench_full_sweep(rules, game_mode, workers)
-    print(f"keys={len(table)} samples={rules.solver.reload_item_draw_samples} workers={workers}")
+    print(
+        header_line(
+            "reload full",
+            game_mode.name,
+            f"{len(table)} keys",
+            f"{rules.solver.reload_item_draw_samples} samples",
+            f"{workers} workers",
+        )
+    )
     print(f"wall_time_s={elapsed:.3f}")
     print(f"peak_rss_mb={peak_mb:.1f}")
     if node_count is not None:

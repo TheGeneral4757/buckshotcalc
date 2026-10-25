@@ -114,6 +114,21 @@ def test_validate_same_seed_same_discrepancies():
         assert a.trials == b.trials
 
 
+def test_validate_independent_of_worker_count():
+    """The parallel harness is deterministic and workers=1 (in-process) equals workers=2 (spawn)."""
+    rules = _custom_rules(_tmp(), TINY_OVERRIDES)
+    kw = {"positions": 4, "trials": 200, "seed": 7}
+    seen: list[tuple[int, int]] = []
+    one = validate(rules, GameMode.BASE, workers=1, **kw)
+    two = validate(
+        rules, GameMode.BASE, workers=2, progress=lambda d, t, e: seen.append((d, t)), **kw
+    )
+    assert [(d.state, d.predicted, d.empirical, d.stderr) for d in one] == [
+        (d.state, d.predicted, d.empirical, d.stderr) for d in two
+    ]
+    assert seen == [(i, 4) for i in range(1, 5)]
+
+
 def _tmp():
     import tempfile
     from pathlib import Path
