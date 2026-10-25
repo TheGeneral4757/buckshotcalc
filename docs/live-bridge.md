@@ -1,6 +1,6 @@
 # Live bridge: Calc-Probe mod to Session
 
-Status: mod side built (2026-10-25, `Calc-Probe` 0.2.0, tested headless against `_ref/br-test/listen.py`). Calc side (listener, adapter) not built. Sources read: `Calc-Probe/mod_main.gd` (probe v4), `tui/session.py`, SPEC.md sections 3, 9, 15, the decompile in `_ref/buckshotroulette/`, the live log `probe_events.log` and the bot logs in `_ref/br-test/*.log`.
+Status: both sides built (2026-10-25). Mod `Calc-Probe` 0.2.0 and scripts in `bridge/` (see `bridge/README.md`); calc side in `buckshotcalc/tui/bridge.py`. Sources read: `Calc-Probe/mod_main.gd` (probe v4), `tui/session.py`, SPEC.md sections 3, 9, 15, the decompile in `_ref/buckshotroulette/`, the live log `probe_events.log` and the bot logs in `_ref/br-test/*.log`.
 
 Note on the logs: `_ref/probe_run1.log` is probe **v3**. The live log and the bot logs are **v4**. Two of the known issues (beer "?", `<null>` HP in "after:" lines) are v3 bugs that v4 already fixed (eject hooks, `_rm()` lookup). The rest of this doc is written against v4.
 
@@ -170,7 +170,7 @@ Adapter ordering rules (short):
 
 ## 7. Probe fixes (all done in `Calc-Probe` 0.2.0, 2026-10-25)
 
-1-9 and 11 of the earlier list are implemented as described in section 6 (hello with hashes and mode, merged `load`, one `shot` at reveal, `stolen`, phone decode, medicine via `overriding_medicine_adding`, `wire_cut`, `sync` at every turn replacing the 0.1 s poller, `cuffed_skip`). Item 10: the bot and perf code moved to a separate mod, `_ref/br-test/bot-src/.../Calc-Bot`; the bridge mod has no `_bot_*`, no `BR_BOT`, and reads `sequenceArray` in two commented helpers only. Item 11: the file log is gone; `BR_BRIDGE_DEBUG=1` prints each line to stdout.
+1-9 and 11 of the earlier list are implemented as described in section 6 (hello with hashes and mode, merged `load`, one `shot` at reveal, `stolen`, phone decode, medicine via `overriding_medicine_adding`, `wire_cut`, `sync` at every turn replacing the 0.1 s poller, `cuffed_skip`). Item 10: the bot and perf code moved to a separate mod, `bridge/bot-src/.../Calc-Bot`; the bridge mod has no `_bot_*`, no `BR_BOT`, and reads `sequenceArray` in two commented helpers only. Item 11: the file log is gone; `BR_BRIDGE_DEBUG=1` prints each line to stdout.
 
 ## 8. Open questions
 
