@@ -11,7 +11,8 @@ import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from buckshotcalc.engine.actions import Action, ActionKind
+from buckshotcalc.engine.actions import Action, ActionKind, apply
+from buckshotcalc.engine.dealer import dealer_step
 from buckshotcalc.engine.solver import ReloadProgress, SearchResult
 from buckshotcalc.engine.state import GameState, Item, Player, Shell
 
@@ -299,3 +300,195 @@ class ReloadBuildTracker:
             return text + " · time left not known yet"
         finish = (now or datetime.now()) + timedelta(seconds=left)
         return text + f" · {_fmt_minutes(left)} left (done around {finish:%H:%M})"
+
+
+# ---------------------------------------------------------------------------
+# Watch-mode panels: best-line plan tree, Dealer forecast, round recap.
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class PlanNode:
+    """One step of the best line.
+
+    `label` is how we got here ("live", "blank", "" for the root or a
+    deterministic action); `weight` is the probability of that outcome given
+    the parent's action. `action` is what to do now (None when the line ends);
+    `end` says why it ended ("dealer's turn", "reload", "you win", "you lose",
+    "...") and is None while `action` is set. `children` are the outcomes of
+    `action`.
+    """
+
+    label: str
+    weight: float
+    action: str | None
+    end: str | None
+    children: tuple[PlanNode, ...] = ()
+
+
+def _outcome_label(before: GameState, action: Action, after: GameState) -> str:
+    """Plain word for which way a chance outcome went; "" if not a reveal."""
+    if action.kind is not ActionKind.USE:  # a shot: only a live shell costs HP
+        return "live" if after.hp != before.hp else "blank"
+    item = action.item
+    if item is Item.MAGNIFYING_GLASS:
+        return "live" if after.chamber.slots[0] is Shell.LIVE else "blank"
+    if item is Item.INVERTER:
+        return "now live" if after.chamber.slots[0] is Shell.LIVE else "now blank"
+    if item is Item.BEER:
+        gone_live = after.chamber.total_live() < before.chamber.total_live()
+        return "ejected live" if gone_live else "ejected blank"
+    if item is Item.BURNER_PHONE:
+        for i, s in enumerate(after.chamber.slots):
+            old = before.chamber.slots[i] if i < len(before.chamber.slots) else None
+            if s is not None and old is None:
+                return f"shell {i + 1} {'live' if s is Shell.LIVE else 'blank'}"
+    return ""
+
+
+def _plan_end(s: GameState) -> str | None:
+    w = s.winner()
+    if w is not None:
+        return "you win" if w is Player.PLAYER else "you lose"
+    if s.chamber.is_empty:
+        return "reload"
+    if s.turn is Player.DEALER:
+        return "dealer's turn"
+    return None
+
+
+def _plan_key(n: PlanNode):
+    return (n.action, n.end, tuple(_plan_key(c) for c in n.children))
+
+
+def _merge_siblings(nodes: list[PlanNode]) -> tuple[PlanNode, ...]:
+    """Fold siblings with the same next action and same subtree shape into one."""
+    groups: dict = {}
+    for n in nodes:
+        groups.setdefault(_plan_key(n), []).append(n)
+    out = []
+    for grp in groups.values():
+        if len(grp) == 1:
+            out.append(grp[0])
+            continue
+        w = sum(n.weight for n in grp)
+        kids = tuple(
+            PlanNode(
+                c.label,
+                sum(n.children[i].weight * n.weight for n in grp) / w,
+                c.action,
+                c.end,
+                c.children,
+            )
+            for i, c in enumerate(grp[0].children)
+        )
+        label = " / ".join(dict.fromkeys(n.label for n in grp))
+        out.append(PlanNode(label, w, grp[0].action, grp[0].end, kids))
+    return tuple(out)
+
+
+def _plan_step(solver, state: GameState, label: str, weight: float, left: int) -> PlanNode:
+    end = _plan_end(state)
+    if end is not None:
+        return PlanNode(label, weight, None, end)
+    if left == 0:
+        return PlanNode(label, weight, None, "...")
+    best = solver.evaluate(state).children[0].action
+    outs = apply(state, best, solver.rules)
+    kids = [
+        _plan_step(solver, s, _outcome_label(state, best, s) if len(outs) > 1 else "", w, left - 1)
+        for w, s in outs
+    ]
+    return PlanNode(label, weight, action_label(best, Player.PLAYER), None, _merge_siblings(kids))
+
+
+def plan_tree(solver, state: GameState, depth: int = 3) -> PlanNode:
+    """The best line for the player's current turn, up to `depth` actions.
+
+    Follows `evaluate`'s top child at each step, branching on chance outcomes.
+    Only meaningful at a live player decision node; otherwise returns a
+    single end node ("dealer's turn", "reload", ...).
+    """
+    return _plan_step(solver, state.canonical(), "", 1.0, depth)
+
+
+@dataclass(frozen=True, slots=True)
+class ForecastRow:
+    """One thing the Dealer might do first, with our belief it does it."""
+
+    label: str
+    probability: float
+    win_after: float | None  # our win chance afterwards, if a solver was given
+
+
+def _dealer_label(action: Action) -> str:
+    if action.kind is ActionKind.SHOOT_OPPONENT:
+        return "shoots you"
+    if action.kind is ActionKind.SHOOT_SELF:
+        return "shoots itself"
+    assert action.item is not None
+    return f"uses {item_display_name(action.item)}"
+
+
+def dealer_forecast(state: GameState, rules, solver=None) -> tuple[ForecastRow, ...]:
+    """The Dealer's first action, merged by kind, most likely first.
+
+    Weights are from our belief (`dealer_step`'s own weights). With a `solver`,
+    `win_after` is the probability-weighted value of the successors.
+    """
+    merged: dict[str, list[float]] = {}
+    for weight, actions, successor in dealer_step(state, rules):
+        label = _dealer_label(actions[0])
+        m = merged.setdefault(label, [0.0, 0.0])
+        m[0] += weight
+        if solver is not None:
+            m[1] += weight * solver.value(successor)
+    rows = [
+        ForecastRow(label, p, (v / p) if solver is not None and p else None)
+        for label, (p, v) in merged.items()
+    ]
+    return tuple(sorted(rows, key=lambda r: -r.probability))
+
+
+@dataclass(frozen=True, slots=True)
+class RecapRow:
+    """One of our moves: what the solver said, what we did, what it cost."""
+
+    recommended: str
+    recommended_value: float
+    taken: str
+    value_after: float
+    followed: bool
+
+
+class RoundRecap:
+    """Accumulates a round's moves for the end-of-round review."""
+
+    def __init__(self) -> None:
+        self._rows: list[RecapRow] = []
+
+    def record(
+        self,
+        before_state: GameState,
+        recommended_action: Action,
+        recommended_value: float,
+        taken_action: Action,
+        value_after: float,
+    ) -> None:
+        seat = before_state.turn
+        self._rows.append(
+            RecapRow(
+                action_label(recommended_action, seat),
+                recommended_value,
+                action_label(taken_action, seat),
+                value_after,
+                recommended_action == taken_action,
+            )
+        )
+
+    def rows(self) -> tuple[RecapRow, ...]:
+        return tuple(self._rows)
+
+    def summary(self) -> tuple[int, int]:
+        """`(moves followed, total moves)`."""
+        return sum(r.followed for r in self._rows), len(self._rows)
