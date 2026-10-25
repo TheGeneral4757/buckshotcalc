@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+from dataclasses import replace
 
 import pytest
 
@@ -462,11 +463,35 @@ def test_adrenaline_offers_one_action_per_stealable_item_and_skips_unusable():
     assert adrenaline_actions == [Action(ActionKind.USE, Item.ADRENALINE, Item.CIGARETTES)]
 
 
-def test_adrenaline_not_offered_when_opponent_holds_nothing_stealable():
+def test_adrenaline_with_nothing_stealable_is_a_waste_action():
+    # Opponent holds nothing, or only Adrenaline: only the bare waste action is offered.
+    for opp in (ItemCounts.empty(), ItemCounts.of(adrenaline=1)):
+        state = make_state(
+            (None,), unknown_live=1, unknown_blank=0, items=(ItemCounts.of(adrenaline=1), opp)
+        )
+        adr = [a for a in legal_actions(state, RULES) if a.item is Item.ADRENALINE]
+        assert adr == [Action(ActionKind.USE, Item.ADRENALINE)]
+    ((w, after),) = apply(state, adr[0], RULES)
+    assert w == 1.0
+    assert after.items_of(Player.PLAYER)[Item.ADRENALINE] == 0
+    assert after.turn is state.turn and after.chamber == state.chamber
+    assert after.items_used_this_turn == state.items_used_this_turn + 1
+    assert str(adr[0]) == "ADRENALINE (nothing to take)"
+
+
+def test_adrenaline_waste_off_by_rules_key():
+    rules = replace(
+        RULES,
+        item_semantics=replace(
+            RULES.item_semantics,
+            adrenaline=replace(
+                RULES.item_semantics.adrenaline, usable_with_nothing_to_steal=False
+            ),
+        ),
+    )
     items = (ItemCounts.of(adrenaline=1), ItemCounts.empty())
     state = make_state((None,), unknown_live=1, unknown_blank=0, items=items)
-    actions = legal_actions(state, RULES)
-    assert all(a.item is not Item.ADRENALINE for a in actions)
+    assert all(a.item is not Item.ADRENALINE for a in legal_actions(state, rules))
 
 
 def test_adrenaline_chaining_transfers_and_applies_immediately():

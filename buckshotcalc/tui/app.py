@@ -67,6 +67,7 @@ from textual.app import App, ComposeResult
 from textual.containers import Vertical
 from textual.widgets import Static
 
+from buckshotcalc.engine.actions import Action, ActionKind, legal_actions
 from buckshotcalc.engine.rules import Rules, load_rules
 from buckshotcalc.engine.solver import SearchResult, Solver
 from buckshotcalc.engine.state import (
@@ -570,8 +571,11 @@ class BuckshotApp(App[None]):
         if item is Item.ADRENALINE:
             opponent = self.session.state.turn.other
             held = self._held_items(opponent)
-            if not held:
-                self._status = f"{_actor_word(opponent)} has nothing to steal"
+            if Action(ActionKind.USE, Item.ADRENALINE) in legal_actions(
+                self.session.state, self.rules
+            ):
+                self.session.waste_adrenaline()  # nothing stealable: spent, turn continues
+                self._request_solve()
                 return
             names = "   ".join(
                 f"[{self._item_letters[i]}] {panels.item_display_name(i)}" for i in held

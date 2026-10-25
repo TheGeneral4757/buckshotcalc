@@ -25,7 +25,7 @@ class ActionKind(IntEnum):
 class Action:
     kind: ActionKind
     item: Item | None = None  # set iff kind is USE
-    steal: Item | None = None  # set iff item is ADRENALINE
+    steal: Item | None = None  # ADRENALINE only; None = spent with nothing to take
 
     def __str__(self) -> str:
         """Seat-neutral rendering.
@@ -43,7 +43,8 @@ class Action:
             return "SHOOT OPPONENT"
         assert self.item is not None
         if self.item is Item.ADRENALINE:
-            assert self.steal is not None
+            if self.steal is None:
+                return "ADRENALINE (nothing to take)"
             return f"ADRENALINE -> {self.steal.name}"
         return f"USE {self.item.name}"
 
@@ -210,8 +211,11 @@ def legal_actions(state: GameState, rules: Rules) -> tuple[Action, ...]:
         if held[item] <= 0:
             continue
         if item is Item.ADRENALINE:
-            for stolen in _adrenaline_stealable_items(state, player):
+            stealable = _adrenaline_stealable_items(state, player)
+            for stolen in stealable:
                 actions.append(Action(ActionKind.USE, Item.ADRENALINE, stolen))
+            if not stealable and rules.item_semantics.adrenaline.usable_with_nothing_to_steal:
+                actions.append(Action(ActionKind.USE, Item.ADRENALINE))
             continue
         if not _item_precondition(state, player, item):
             continue
@@ -331,6 +335,8 @@ def _apply_use(
         outcomes = _use_inverter(state)
     elif item is Item.EXPIRED_MEDICINE:
         outcomes = _use_expired_medicine(state, rules)
+    elif item is Item.ADRENALINE:
+        outcomes = ((1.0, state),)  # the wasted Adrenaline; see _apply_adrenaline
     else:
         raise AssertionError(f"_apply_use: unhandled item {item!r}")
 
@@ -514,7 +520,10 @@ def _apply_adrenaline(state: GameState, action: Action, rules: Rules) -> tuple[O
     then charges the item-use cap by 2 (judgment call — see the comment
     below) and applies the stolen item's own USE distribution.
     """
-    assert action.steal is not None
+    if action.steal is None:
+        # Spent with nothing to take (rules.toml usable_with_nothing_to_steal):
+        # only the Adrenaline leaves the rack and the turn is kept.
+        return _apply_use(state, Item.ADRENALINE, rules, count_delta=1)
     player = state.turn
     opponent = player.other
     stolen = action.steal

@@ -628,6 +628,15 @@ class Session:
             return self._push(post, f"{prefix} slot {phone_slot} → {shell.name}")
         raise SessionError(f"steal: unsupported multi-outcome stolen item {item.name}")
 
+    def waste_adrenaline(self) -> GameState:
+        """Adrenaline spent with nothing taken: the game's steal timer ran out (rules.toml).
+
+        Only the Adrenaline leaves the rack; the turn continues.
+        """
+        actor = _seat_word(self.state.turn)
+        outcomes = apply(self.state, Action(ActionKind.USE, Item.ADRENALINE), self.rules)
+        return self._push(outcomes[0][1], f"{actor} used adrenaline, nothing taken")
+
     # -- load / round boundaries (SPEC.md §9 `[n]`/`[r]`) ------------------
 
     def new_load(

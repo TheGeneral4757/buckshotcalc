@@ -102,6 +102,14 @@ retains_turn = true
 steals_opponent_item = true            # VERIFIED
 uses_stolen_item_immediately = true    # VERIFIED
 can_steal_adrenaline = false           # VERIFIED
+# VERIFIED - no rack check anywhere: ItemInteraction.gd:177-181 always runs
+# SetupItemSteal (ItemManager.gd:399); the Adrenaline is already consumed
+# (ItemInteraction.gd:105-110). With nothing stealable (empty rack, or only
+# Adrenaline / an item invalid at the time, PermissionManager.gd:65-70) the
+# 7s steal timer (ItemManager.gd:470-480, not gated on timeouts_enabled) runs
+# out and RevertItemSteal_Timeout (ItemManager.gd:439-455) hands the turn
+# back. Costs only the Adrenaline; no per-turn limit exists in the game.
+usable_with_nothing_to_steal = true
 expiry_seconds = 10                    # VERIFIED - expires unused; not modeled
 retains_turn = true
 

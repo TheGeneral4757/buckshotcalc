@@ -331,6 +331,14 @@ def test_steal_deterministic_item():
     assert s.state.items_of(Player.DEALER)[Item.HANDSAW] == 0
 
 
+def test_waste_adrenaline_keeps_turn_and_spends_it():
+    items = (ItemCounts.of(adrenaline=1), ItemCounts.empty())
+    s = _session(_state(1, 1, items=items, turn=Player.PLAYER))
+    s.waste_adrenaline()
+    assert s.state.items_of(Player.PLAYER)[Item.ADRENALINE] == 0
+    assert s.state.turn is Player.PLAYER
+
+
 def test_steal_beer_needs_shell():
     items = (ItemCounts.of(adrenaline=1), ItemCounts.of(beer=1))
     s = _session(_state(1, 1, items=items, turn=Player.PLAYER))

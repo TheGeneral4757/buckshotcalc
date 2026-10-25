@@ -100,6 +100,7 @@ class AdrenalineConfig:
     steals_opponent_item: bool
     uses_stolen_item_immediately: bool
     can_steal_adrenaline: bool
+    usable_with_nothing_to_steal: bool
     expiry_seconds: int
     retains_turn: bool
 
@@ -531,6 +532,7 @@ _ITEM_SEMANTIC_SCHEMAS: dict[str, tuple[dict[str, type], type]] = {
             "steals_opponent_item": bool,
             "uses_stolen_item_immediately": bool,
             "can_steal_adrenaline": bool,
+            "usable_with_nothing_to_steal": bool,
             "expiry_seconds": int,
             "retains_turn": bool,
         },

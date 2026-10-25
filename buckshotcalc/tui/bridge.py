@@ -223,7 +223,7 @@ def _dispatch(session: Session, e: dict, bs: BridgeState, ev: str) -> Result:
         bs.off = "bridge: wire cut (campaign), manual entry"
         return Result(bs.off)
     if ev != "item" and not (ev in _OUTCOME_EV and bs.pending):
-        bs.adrenaline = False
+        _flush_adrenaline(session, bs)
     if ev in _OUTCOME_EV:
         return _outcome(session, e, bs, ev)
     if bs.pending:
@@ -243,15 +243,25 @@ def _actor(session: Session, who: str) -> Player:
     return seat
 
 
+def _flush_adrenaline(session: Session, bs: BridgeState) -> None:
+    """An Adrenaline with no stolen item before the next action timed out: it was wasted."""
+    if bs.adrenaline:
+        bs.adrenaline = False
+        session.waste_adrenaline()
+
+
 def _item(session: Session, e: dict, bs: BridgeState) -> Result:
     seat = _actor(session, e["actor"])
     item = Item.from_config_name(e["item"].replace(" ", "_"))
     stolen = bool(e.get("stolen"))
     if item is Item.ADRENALINE and not stolen:
+        _flush_adrenaline(session, bs)
         bs.adrenaline = True
         return Result("adrenaline")
     if stolen and not bs.adrenaline:
         raise SessionError("stolen item without adrenaline")
+    if not stolen:
+        _flush_adrenaline(session, bs)
     bs.adrenaline = False
     if item in _WAITS and not (stolen and seat is Player.DEALER and item in _INFO):
         if seat is Player.DEALER and item in _INFO:  # its own glass/phone: answer is private

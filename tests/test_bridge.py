@@ -230,6 +230,15 @@ def test_undo_of_bridge_event():
     assert s.state == before
 
 
+def test_adrenaline_with_nothing_to_steal_is_wasted_on_the_next_action():
+    s, bs = setup(player={"adrenaline": 1, "beer": 1})
+    apply_event(s, ev("item", actor="player", item="adrenaline", stolen=False), bs)
+    res = apply_event(s, ev("item", actor="player", item="beer", stolen=False), bs)
+    assert not bs.paused and bs.pending is not None
+    assert s.state.items_of(Player.PLAYER)[Item.ADRENALINE] == 0
+    assert "waiting" in res.status
+
+
 def _replay(lines):
     r = default_rules()
     s = Session(r, GameMode.DOUBLE_OR_NOTHING, _default_state(r))
@@ -248,10 +257,9 @@ def test_replay_recorded_game():
     lines = FIXTURE.read_text().splitlines()
     res, firsts = _replay(lines)
     assert len(res) == len(lines) and sum(x.applied for x in res) > 40
-    # The only pause left is seq 46: the bot used Adrenaline (seq 43) on an EMPTY dealer table, the
-    # game spends it for nothing, and the engine has no such action (rules divergence, not an
-    # adapter bug). The old Inverter (40, 80), saw-carry (65) and stale-cuff (42) pauses are fixed.
-    assert firsts == [46]
+    # Seq 43 is an Adrenaline on an EMPTY dealer table: the game spends it for nothing, and the
+    # adapter records that as a waste when the next action arrives, so nothing pauses.
+    assert firsts == []
 
 
 def test_replay_from_the_last_clean_load_never_pauses():
