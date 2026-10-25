@@ -86,6 +86,9 @@ class DashboardViewModel:
     reload_build: str | None = None  # progress sentence while ctrl+t's build runs (decision 5)
     reload_build_stopping: bool = False  # ctrl+t pressed again; waiting on the step in flight
     degraded: str | None = None  # SPEC.md §15.16(b): belief is a mixture; P(win) suppressed
+    bridge_paused: str | None = None  # the game and the calc disagree; P(win) suppressed
+    bridge_alert: str = ""  # bridge is off or the game's scripts are unknown
+    bridge_line: str = ""  # bridge is feeding events; empty when it never connected
     log: tuple[str, ...] = ()  # `Session.log` tail, oldest first
     prompt: str = ""  # the outstanding question, phrased as a sentence
     status: str = ""  # a transient notice (undo confirmation, a raised SessionError)
@@ -245,6 +248,8 @@ def _turn_line(vm: DashboardViewModel) -> Text:
 
 def _headline_number(vm: DashboardViewModel) -> tuple[str, str]:
     """`(text-for-the-big-numeral, plain-language caption)`."""
+    if vm.bridge_paused is not None:
+        return ("?", "paused: the game and the calc disagree — see the notice below")
     if vm.degraded is not None:
         return ("?", "the shell count is uncertain — see the notice below")
     if vm.reload_table_missing and vm.reload_build is not None:
@@ -254,6 +259,11 @@ def _headline_number(vm: DashboardViewModel) -> tuple[str, str]:
     if vm.result is None:
         return ("?", "working it out…")
     return (f"{vm.result.value * 100:.1f}", "chance you win this round")
+
+
+def _withheld(vm: DashboardViewModel) -> bool:
+    """A number on screen now could be wrong without looking wrong, so none is shown."""
+    return vm.degraded is not None or vm.bridge_paused is not None
 
 
 def _why_line(vm: DashboardViewModel) -> Text:
@@ -291,7 +301,7 @@ def _banner(vm: DashboardViewModel) -> Panel:
     number, caption = _headline_number(vm)
     rows = big_number(number)
     best = ""
-    if vm.result is not None and vm.result.children and vm.degraded is None:
+    if vm.result is not None and vm.result.children and not _withheld(vm):
         best = plain_action(analysis.action_label(vm.result.children[0].action, vm.seat))
 
     # The per-cent sign is part of the number, so it appears only when there
@@ -336,6 +346,16 @@ def _banner(vm: DashboardViewModel) -> Panel:
 def _notices(vm: DashboardViewModel) -> list[Text]:
     """Warnings that must never be silently dropped (SPEC.md §7.7, §15.16(b))."""
     out: list[Text] = []
+    if vm.bridge_paused is not None:
+        out.append(
+            Text(f"⚠ the game and the calc disagree: {vm.bridge_paused}", style=theme.WARNING)
+        )
+        out.append(Text("  ctrl+g takes the game's numbers · or fix it by hand and it resumes",
+                        style="dim"))
+    elif vm.bridge_alert:
+        out.append(Text(f"⚠ {vm.bridge_alert}", style=theme.WARNING))
+    elif vm.bridge_line:
+        out.append(Text(f"⇄ {vm.bridge_line}", style="dim"))
     if vm.degraded is not None:
         out.append(Text(f"⚠ {vm.degraded}", style=theme.WARNING))
     if vm.reload_table_missing and vm.reload_build is not None:
@@ -594,7 +614,7 @@ def _alternatives_panel(vm: DashboardViewModel) -> Panel:
     rows: list[Text] = []
     alternatives = (
         analysis.ranked_alternatives(vm.result, vm.seat)
-        if vm.result is not None and vm.degraded is None
+        if vm.result is not None and not _withheld(vm)
         else ()
     )
     if not alternatives:
@@ -670,6 +690,7 @@ _KEY_ROWS: tuple[tuple[str, str, str], ...] = (
     ("FIXING", "ctrl+z", "undo — it says what it undid"),
     ("", "esc", "back out of the question on screen"),
     ("", "ctrl+t", "build the reload table (again to stop)"),
+    ("", "ctrl+g", "take the game's numbers when paused"),
     ("", "ctrl+q", "quit"),
 )
 

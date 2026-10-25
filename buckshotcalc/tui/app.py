@@ -222,7 +222,7 @@ class BuckshotApp(App[None]):
         try:
             await bridge.serve(handle, changed, record=self._record)
         except OSError as exc:
-            self._bridge.status = f"bridge: cannot listen on {bridge.PORT} ({exc}), manual entry"
+            self._bridge.off = f"bridge: cannot listen on {bridge.PORT} ({exc}), manual entry"
             self._refresh()
 
     def _accept_game_state(self) -> None:
@@ -240,12 +240,14 @@ class BuckshotApp(App[None]):
             reload_table_missing=self._reload_table_missing,
             reload_build=self._build.describe() if self._build is not None else None,
             reload_build_stopping=self._build_cancel.is_set(),
-            degraded=self.session.degraded
-            or (f"bridge paused: {self._bridge.paused} (ctrl+g accepts the game's state)"
-                if self._bridge.paused else None),
+            degraded=self.session.degraded,
+            bridge_paused=self._bridge.paused,
+            bridge_alert=self._bridge.off or self._bridge.warn,
+            bridge_line=f"live from the game · last event: {self._bridge.status}"
+            if self._bridge.status else "",
             log=self.session.recent_log(_LOG_LINES),
             prompt=self._pending.prompt if self._pending is not None else "",
-            status=self._status or self._bridge.banner() or self._bridge.status,
+            status=self._status,
             round_number=self._round_number,
             seat=Player.PLAYER,
             setup=setup,

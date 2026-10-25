@@ -565,6 +565,41 @@ def test_degraded_belief_suppresses_the_win_probability():
     assert "no recommendation yet" in banner
 
 
+def test_bridge_pause_suppresses_the_win_probability_and_names_the_fix():
+    """docs/live-bridge.md: on a game/calc mismatch the operator is asked, never auto-applied.
+
+    Same contract as a degraded belief (no number, no derived action), plus
+    the one key that resolves it, in words, and the key is in the legend.
+    """
+    solver = _solver()
+    state = _state(1, 1)
+    vm = DashboardViewModel(
+        state=state, result=solver.evaluate(state), solving=False, reload_table_missing=False,
+        bridge_paused="dealer hp game 2, calc 3",
+    )
+    output = _render_text(vm, width=140)
+    banner = output.split("DEALER")[0]
+
+    assert "the game and the calc disagree: dealer hp game 2, calc 3" in output
+    assert "ctrl+g takes the game's numbers" in output
+    assert "CHANCE YOU WIN" not in banner.upper()
+    assert "no recommendation yet" in banner
+    assert "the shell count is uncertain" not in banner.lower(), "a pause is not a degraded belief"
+    assert output.count("ctrl+g") >= 2, "notice and key legend"
+
+
+def test_bridge_line_and_alert_render_in_words():
+    state = _state(1, 1)
+    base = dict(state=state, result=None, solving=False, reload_table_missing=False)
+    line = "live from the game · last event: shot"
+    live = _render_text(DashboardViewModel(**base, bridge_line=line))
+    assert "live from the game" in live
+    off = "bridge: campaign not supported, manual entry"
+    alert = _render_text(DashboardViewModel(**base, bridge_alert=off))
+    assert "campaign not supported" in alert
+    assert "live from the game" not in _render_text(DashboardViewModel(**base))
+
+
 # ---------------------------------------------------------------------------
 # ctrl+t: the opt-in background reload-table build (decisions-pending item 5)
 # ---------------------------------------------------------------------------
