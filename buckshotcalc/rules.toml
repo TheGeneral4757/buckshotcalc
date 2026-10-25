@@ -110,7 +110,7 @@ can_steal_adrenaline = false           # VERIFIED
 # out and RevertItemSteal_Timeout (ItemManager.gd:439-455) hands the turn
 # back. Costs only the Adrenaline; no per-turn limit exists in the game.
 usable_with_nothing_to_steal = true
-expiry_seconds = 10                    # VERIFIED - expires unused; not modeled
+expiry_seconds = 7                     # VERIFIED ItemManager.gd:470 (7.0 s steal timer) - not modeled
 retains_turn = true
 
 [items.expired_medicine]

@@ -74,6 +74,10 @@ ReloadFn = "callable[[int, int, int], float]"
 _WASTE_EPSILON = 1e-12  # SPEC.md §8's `✗` marker — see ChildValue.wasted docstring.
 
 
+def _is_wasted_adrenaline(action: Action) -> bool:
+    return action.item is Item.ADRENALINE and action.steal is None
+
+
 # ---------------------------------------------------------------------------
 # Public result types (pinned API — see the M4 brief)
 # ---------------------------------------------------------------------------
@@ -413,7 +417,13 @@ class Solver:
             best_value = max(v for _, v in scored)
             # Stable sort: ties keep `legal_actions`'s original order, per
             # the milestone brief's determinism requirement.
-            ranked = sorted(scored, key=lambda pair: pair[1], reverse=True)
+            # A wasted Adrenaline is never better than not using it, so on a
+            # (near-)tie it must not be the recommendation; values are untouched.
+            ranked = sorted(
+                scored,
+                key=lambda pair: pair[1] - (1e-9 if _is_wasted_adrenaline(pair[0]) else 0.0),
+                reverse=True,
+            )
             children = tuple(
                 ChildValue(action=a, value=v, wasted=v < best_value - _WASTE_EPSILON)
                 for a, v in ranked

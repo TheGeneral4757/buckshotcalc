@@ -1083,3 +1083,16 @@ def test_odd_total_extra_shell_alternatives(extra):
         assert three == {(2, 1): pytest.approx(1 / 7)}
     else:
         assert three == {(2, 1): pytest.approx(1 / 14), (1, 2): pytest.approx(1 / 14)}
+
+
+def test_wasted_adrenaline_never_tops_an_exact_tie():
+    """One live shell, Dealer on 1 HP: shooting wins outright, and so does wasting first.
+
+    The two tie at 1.0 exactly; the recommendation must be the shot, never the waste.
+    """
+    state = _state(1, 0, hp=(2, 1), turn=Player.PLAYER,
+                   items=(_items(adrenaline=1), ItemCounts.empty()))
+    children = _stub_solver().evaluate(state).children
+    waste = [c for c in children if c.action.item is Item.ADRENALINE]
+    assert waste and waste[0].value == children[0].value == 1.0
+    assert children[0].action.kind is ActionKind.SHOOT_OPPONENT
