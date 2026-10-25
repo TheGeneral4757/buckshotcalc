@@ -167,6 +167,7 @@ Adapter ordering rules (short):
 2. `item` for beer, glass, phone, medicine, or a stolen version of those waits for its outcome event (`eject`, `glass`, `phone`, `medicine`) before calling `Session`.
 3. A `sync` that disagrees with `Session.state` on hp, cuffs, saw, turn or items is shown as a banner, with a one-key "apply" that calls the matching `edit_*`.
 4. The adapter never calls `edit_chamber` or `edit_dealer_knows`.
+5. Display gating (calc only, no extra messages): events apply and the solver starts at once, but the screen keeps the last released state until each event would be visible: arrival time + `timing.reveal_offset(event)` * `timing.REVEAL_SCALE` (offset table and ASSUMED entries in `buckshotcalc/tui/timing.py`; scale 0 turns gating off). The gate is the latest pending release time, so a later event extends it. Events without `seq` never gate. The mod`s `t` (ms) on every message is for calibrating the offsets from a `--record` file.
 
 ## 7. Probe fixes (all done in `Calc-Probe` 0.2.0, 2026-10-25)
 

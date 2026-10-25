@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
 from buckshotcalc.engine.state import Item, ItemCounts, Player, Shell
+from buckshotcalc.tui import timing
 from buckshotcalc.tui.session import Session, SessionError
 
 PORT = 47600
@@ -72,6 +74,8 @@ class BridgeState:
     cuff_seat: str | None = None  # seat that skipped on cuffs, until its next turn begins
     break_seat: str | None = None  # seat whose cuffed flag the next sync may still show stale
     status: str = ""
+    # Display gate: events apply at once, the screen waits until the player would see them.
+    release_at: float = 0.0  # monotonic time of the latest pending reveal (0 = never gated)
 
     def banner(self) -> str:
         """One line for the status/notice area; empty when everything is fine."""
@@ -137,6 +141,11 @@ def accept_game_state(session: Session, bs: BridgeState) -> str:
     return "accepted the game's state" + note
 
 
+def display_released(bs: BridgeState, now: float) -> bool:
+    """True when the screen may show the live state (every event's reveal time has passed)."""
+    return now >= bs.release_at
+
+
 def _pause(bs: BridgeState, why: str) -> Result:
     bs.paused = why
     bs.pending = None
@@ -144,7 +153,9 @@ def _pause(bs: BridgeState, why: str) -> Result:
     return Result(f"bridge paused: {why}")
 
 
-def apply_event(session: Session, event: dict, bs: BridgeState) -> Result:
+def apply_event(
+    session: Session, event: dict, bs: BridgeState, now: float | None = None
+) -> Result:
     """Apply one mod event. Never raises on a bad event: it pauses or switches to manual entry."""
     ev = event.get("ev") if isinstance(event, dict) else None
     if not isinstance(event, dict) or event.get("v") != PROTOCOL_V:
@@ -167,9 +178,13 @@ def apply_event(session: Session, event: dict, bs: BridgeState) -> Result:
                 return _pause(bs, f"events missing before seq {seq}")
         bs.last_seq = seq
     try:
-        return _dispatch(session, event, bs, ev)
+        res = _dispatch(session, event, bs, ev)
     except (SessionError, KeyError, ValueError, TypeError, AssertionError, IndexError) as exc:
         return _pause(bs, f"seq {event.get('seq')} {ev}: {exc}")
+    if isinstance(seq, int) and not bs.paused and not bs.off and timing.REVEAL_SCALE > 0:
+        t = time.monotonic() if now is None else now
+        bs.release_at = max(bs.release_at, t + timing.reveal_offset(event) * timing.REVEAL_SCALE)
+    return res
 
 
 def _hello(bs: BridgeState, event: dict) -> Result:
