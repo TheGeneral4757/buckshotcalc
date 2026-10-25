@@ -1104,3 +1104,30 @@ def test_wasted_adrenaline_never_tops_an_exact_tie():
     waste = [c for c in children if c.action.item is Item.ADRENALINE]
     assert waste and waste[0].value == children[0].value == 1.0
     assert children[0].action.kind is ActionKind.SHOOT_OPPONENT
+
+
+# ---------------------------------------------------------------------------
+# Tie-break: on an exact tie prefer the move that risks nothing.
+# ---------------------------------------------------------------------------
+
+
+def test_exact_tie_prefers_shoot_opponent_over_shoot_self():
+    """Dealer cuffed, 1 live + 2 blank unknown, hp (2,1): both shots are worth
+    2/3 + R/3 (R = reload value at hp (1,1)), so they tie exactly."""
+    solver = _stub_solver()
+    state = _state(1, 2, hp=(2, 1), turn=Player.PLAYER, max_hp=3, cuffed=(False, True))
+    result = solver.evaluate(state)
+    by_kind = {c.action.kind: c.value for c in result.children}
+    self_v, opp_v = by_kind[ActionKind.SHOOT_SELF], by_kind[ActionKind.SHOOT_OPPONENT]
+    assert self_v == pytest.approx(opp_v, abs=1e-12)
+    assert result.children[0].action.kind is ActionKind.SHOOT_OPPONENT
+
+
+def test_noop_cigarettes_at_max_hp_is_not_the_top_pick():
+    solver = _stub_solver()
+    state = _state(
+        1, 1, hp=(3, 3), turn=Player.PLAYER,
+        items=(_items(cigarettes=1), ItemCounts.empty()),
+    )
+    top = solver.evaluate(state).children[0].action
+    assert not (top.kind is ActionKind.USE and top.item is Item.CIGARETTES)

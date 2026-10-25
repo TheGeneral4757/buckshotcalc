@@ -52,6 +52,7 @@ from pathlib import Path
 from buckshotcalc.engine import memo_key
 from buckshotcalc.engine.actions import (
     Action,
+    ActionKind,
     apply,
     item_cap_reached,
     legal_actions,
@@ -76,6 +77,14 @@ _WASTE_EPSILON = 1e-12  # SPEC.md §8's `✗` marker — see ChildValue.wasted d
 
 def _is_wasted_adrenaline(action: Action) -> bool:
     return action.item is Item.ADRENALINE and action.steal is None
+
+
+def _tie_penalty(action: Action) -> float:
+    if _is_wasted_adrenaline(action):
+        return 1e-9
+    if action.kind is ActionKind.USE:
+        return 2e-10
+    return 1e-10 if action.kind is ActionKind.SHOOT_SELF else 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -415,15 +424,12 @@ class Solver:
                     v += weight * cv
                 scored.append((action, v))
             best_value = max(v for _, v in scored)
-            # Stable sort: ties keep `legal_actions`'s original order, per
-            # the milestone brief's determinism requirement.
-            # A wasted Adrenaline is never better than not using it, so on a
-            # (near-)tie it must not be the recommendation; values are untouched.
-            ranked = sorted(
-                scored,
-                key=lambda pair: pair[1] - (1e-9 if _is_wasted_adrenaline(pair[0]) else 0.0),
-                reverse=True,
-            )
+            # On an exact tie prefer the move that risks nothing: shoot the
+            # opponent, then shoot self, then any item use; a wasted
+            # Adrenaline is worst. The penalties sit below the 1e-9 tie
+            # tolerance and far above float noise (~1e-16); values are untouched.
+            # Remaining ties keep `legal_actions` order (stable sort).
+            ranked = sorted(scored, key=lambda pair: pair[1] - _tie_penalty(pair[0]), reverse=True)
             children = tuple(
                 ChildValue(action=a, value=v, wasted=v < best_value - _WASTE_EPSILON)
                 for a, v in ranked

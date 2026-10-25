@@ -99,7 +99,8 @@ def test_hand_computed_handcuffs_hp2_1l1b():
     summary = valuate_position(position, RULES, solver)
 
     assert math.isclose(summary.baseline_value, 0.5, abs_tol=1e-9)
-    assert summary.baseline_action_label == "SHOOT SELF"
+    # Baseline is an exact tie with SHOOT SELF (both 1/2); the tie-break prefers the opponent shot.
+    assert summary.baseline_action_label == "SHOOT DEALER"
 
     cuffs = _row(summary, Item.HANDCUFFS)
     assert math.isclose(cuffs.item_value, 2.0 / 3.0, abs_tol=1e-9)
