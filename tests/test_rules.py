@@ -73,6 +73,7 @@ def test_shells_fields_match_file():
     assert rules.shells.min_blank == 1
     assert rules.shells.even_total_splits_equally is True
     assert rules.shells.odd_total_differs_by_one is True
+    assert rules.shells.odd_total_extra_shell == "blank"
 
 
 def test_health_fields_match_file():

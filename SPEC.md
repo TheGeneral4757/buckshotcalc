@@ -165,7 +165,11 @@ Primary sources:
 3. **Loading phase.** **2–8** shells are revealed to both players, then loaded in
    a randomized order. Always at least one live and at least one blank.
    - Even total → equal live and blank.
-   - Odd total → exactly one more of one type than the other.
+   - Odd total → exactly one more of one type than the other, and it is
+     always **blank**: `live = max(1, total / 2)`, `blank = total - live`
+     (`RoundManager.gd:148-150`, `GenerateRandomBatches`, run for Double or
+     Nothing at `RoundManager.gd:161`; `rules.toml` `shells.odd_total_extra_shell`).
+     `VERIFIED`; an earlier draft split each odd total 50/50.
 4. **Main phase.** The player always moves first. On a turn: use any number of
    items, then shoot. Shooting **yourself with a blank returns the turn to
    you**, repeatable indefinitely. Shooting yourself with a live, or shooting

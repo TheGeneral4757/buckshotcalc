@@ -36,6 +36,7 @@ class ShellsConfig:
     min_blank: int
     even_total_splits_equally: bool
     odd_total_differs_by_one: bool
+    odd_total_extra_shell: str  # "blank" | "live" | "either" (50/50)
 
 
 @dataclass(frozen=True, slots=True)
@@ -438,6 +439,7 @@ def _load_shells(table: dict) -> ShellsConfig:
             "min_blank",
             "even_total_splits_equally",
             "odd_total_differs_by_one",
+            "odd_total_extra_shell",
         },
         path,
     )
@@ -445,6 +447,11 @@ def _load_shells(table: dict) -> ShellsConfig:
     max_total = _get(table, "max_total", int, path)
     if min_total > max_total:
         raise RulesError(f"{path}: min_total ({min_total}) > max_total ({max_total})")
+    extra = _get(table, "odd_total_extra_shell", str, path)
+    if extra not in ("blank", "live", "either"):
+        raise RulesError(
+            f"{path}.odd_total_extra_shell: must be 'blank', 'live' or 'either', got {extra!r}"
+        )
     return ShellsConfig(
         min_total=min_total,
         max_total=max_total,
@@ -452,6 +459,7 @@ def _load_shells(table: dict) -> ShellsConfig:
         min_blank=_get(table, "min_blank", int, path),
         even_total_splits_equally=_get(table, "even_total_splits_equally", bool, path),
         odd_total_differs_by_one=_get(table, "odd_total_differs_by_one", bool, path),
+        odd_total_extra_shell=extra,
     )
 
 

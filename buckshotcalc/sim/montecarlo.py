@@ -209,7 +209,8 @@ def _sample_shell_config(rules: Rules, rng: random.Random) -> tuple[int, int]:
         half = total // 2
         return half, half
     base = total // 2
-    if rng.random() < 0.5:
+    extra = shells.odd_total_extra_shell
+    if extra == "live" or (extra == "either" and rng.random() < 0.5):
         return base + 1, base
     return base, base + 1
 

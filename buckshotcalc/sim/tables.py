@@ -119,8 +119,8 @@ def enumerate_positions(rules: Rules) -> tuple[TablePosition, ...]:
     """Every position in the covered family, in a fixed deterministic order.
 
     Order: `rules.health.possible_max_hp` as loaded, then shell splits in
-    `_shell_configs`'s own order (ascending total, and within an odd total,
-    extra-live before extra-blank — SPEC.md §3.1 step 3) filtered to
+    `_shell_configs`'s own order (ascending total; an odd total's extra shell
+    is blank — SPEC.md §3.1 step 3) filtered to
     `_covered_totals`. Same `rules.toml` in, same order out (required for
     the byte-identical determinism the M8 brief asks for).
     """

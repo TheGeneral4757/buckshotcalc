@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import random
 
 import pytest
@@ -9,7 +10,7 @@ import pytest
 from buckshotcalc.engine.actions import Action, ActionKind
 from buckshotcalc.engine.dealer import dealer_step
 from buckshotcalc.engine.rules import Rules, default_rules, load_rules
-from buckshotcalc.engine.solver import Solver
+from buckshotcalc.engine.solver import Solver, _shell_configs
 from buckshotcalc.engine.state import (
     ChamberState,
     GameMode,
@@ -980,3 +981,24 @@ def test_reload_table_parallel_matches_serial(tmp_path):
             f"reload table entry {key} differs between the serial and parallel "
             "sweeps: the keys within a sweep are not independent after all"
         )
+
+
+def test_odd_total_extra_shell_is_blank_by_default():
+    """RoundManager.gd:148-150: live = max(1, total // 2), blank = the rest."""
+    configs = _shell_configs(RULES.shells)
+    assert sum(w for w, _, _ in configs) == pytest.approx(1.0)
+    for _, live, blank in configs:
+        assert live == max(1, (live + blank) // 2)
+    three = [(live, blank, w) for w, live, blank in configs if live + blank == 3]
+    assert three == [(1, 2, pytest.approx(1 / 7))]
+
+
+@pytest.mark.parametrize("extra", ["live", "either"])
+def test_odd_total_extra_shell_alternatives(extra):
+    configs = _shell_configs(dataclasses.replace(RULES.shells, odd_total_extra_shell=extra))
+    assert sum(w for w, _, _ in configs) == pytest.approx(1.0)
+    three = {(live, blank): w for w, live, blank in configs if live + blank == 3}
+    if extra == "live":
+        assert three == {(2, 1): pytest.approx(1 / 7)}
+    else:
+        assert three == {(2, 1): pytest.approx(1 / 14), (1, 2): pytest.approx(1 / 14)}

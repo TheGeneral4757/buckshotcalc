@@ -115,10 +115,10 @@ def _shell_configs(shells: ShellsConfig) -> tuple[tuple[float, int, int], ...]:
     """`(weight, live, blank)` triples for every legal load, weights summing to 1.0.
 
     Uniform over totals in `[min_total, max_total]` (SPEC.md §3.1 step 3). An
-    even total splits equally; an odd total has exactly one extra of one
-    type, with the two variants (extra-live, extra-blank) splitting that
-    total's weight evenly. Nothing here is a literal `2`, `8`, or a
-    hardcoded split rule — every bound comes from `shells`.
+    even total splits equally; an odd total has exactly one extra shell,
+    given to `shells.odd_total_extra_shell` (VERIFIED "blank", RoundManager.gd:148-150;
+    "either" splits that total's weight evenly between the two variants).
+    Nothing here is a literal `2`, `8`, or a hardcoded split rule — every bound comes from `shells`.
 
     `shells.even_total_splits_equally` and `shells.odd_total_differs_by_one`
     are read and asserted true: SPEC.md and `rules.toml` document no
@@ -146,8 +146,14 @@ def _shell_configs(shells: ShellsConfig) -> tuple[tuple[float, int, int], ...]:
             configs.append((w_total, half, half))
         else:
             base = total // 2
-            configs.append((w_total / 2.0, base + 1, base))
-            configs.append((w_total / 2.0, base, base + 1))
+            extra = shells.odd_total_extra_shell
+            if extra == "either":
+                configs.append((w_total / 2.0, base + 1, base))
+                configs.append((w_total / 2.0, base, base + 1))
+            elif extra == "live":
+                configs.append((w_total, base + 1, base))
+            else:
+                configs.append((w_total, base, base + 1))
 
     for _, live, blank in configs:
         assert live >= shells.min_live and blank >= shells.min_blank, (

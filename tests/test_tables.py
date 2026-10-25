@@ -254,12 +254,12 @@ def test_position_family_matches_its_stated_rule():
     assert {p.max_hp for p in positions} == set(RULES.health.possible_max_hp)
     for p in positions:
         assert p.live + p.blank == p.total
-    # even totals: exactly one split; odd totals: exactly two splits.
+    # every total has exactly one split: odd totals give the extra shell to blank.
     by_total: dict[int, set[tuple[int, int]]] = {}
     for p in positions:
         by_total.setdefault(p.total, set()).add((p.live, p.blank))
     assert len(by_total[2]) == 1
-    assert len(by_total[3]) == 2
+    assert by_total[3] == {(1, 2)}  # RoundManager.gd:148-150, not 2L/1B
     assert len(by_total[4]) == 1
 
 
