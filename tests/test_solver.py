@@ -633,7 +633,15 @@ def test_disk_cache_disabled_writes_nothing(tmp_path, monkeypatch):
 
 @pytest.mark.slow
 def test_reload_fixed_point_converges_and_is_monotone(tmp_path):
-    rules = _custom_rules(tmp_path, SMALL_OVERRIDES)
+    """Monotone in HP, at 4 item-draw samples.
+
+    The draw is seeded from `rules.fingerprint` (decisions-pending item 1), so
+    any unrelated `rules.toml` edit re-rolls it, and a 4-sample table is noisy
+    enough to break monotonicity on some draws. Pinned so this tests the
+    iteration, not the luck of the rules file's hash (it flipped on the 13c/13d
+    keys, 2026-10-25, with Aitken on and off alike).
+    """
+    rules = dataclasses.replace(_custom_rules(tmp_path, SMALL_OVERRIDES), fingerprint="pinned")
     solver = Solver(rules, GameMode.BASE)
     solver._ensure_reload_table()
     table = solver._reload_table

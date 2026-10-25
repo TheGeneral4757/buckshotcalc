@@ -487,6 +487,14 @@ size it.
 
 Logs: `temp/build_{base,don}.log`, `temp/accept_{base,don}.log` (not tracked).
 
+Aitken and warm start checked against the true fixed point, 2026-10-25, at
+`SMALL_OVERRIDES` scale with the item-draw sample pinned (same draw for every
+variant; tolerance 1e-10, 400 sweeps as truth): plain 1e-3 is 1.4e-4 off,
+Aitken 1e-3 is 6.3e-5 off, Aitken + 2-sample warm start 1e-3 is 3.7e-4 off.
+All inside the tolerance. An unpinned comparison looked like a 0.15 gap; that
+was entirely item 1's re-roll (any key edit changes the fingerprint and so the
+draw), which is also why the slow monotonicity test flipped and is now pinned.
+
 ## Settled
 
 - **Decision 11, `reload_fixedpoint_tolerance = 1e-3`**: settled by the
