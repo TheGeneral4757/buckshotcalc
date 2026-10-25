@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +20,7 @@ from buckshotcalc.tui.session import Session, SessionError
 
 PORT = 47600
 PROTOCOL_V = 1
+GATE_TIMEOUT = 6.0  # seconds a display waits for `shown` before releasing anyway
 _KNOWN_FILE = Path(__file__).with_name("bridge_known.json")
 
 _SEAT = {"player": Player.PLAYER, "dealer": Player.DEALER}
@@ -35,7 +37,7 @@ _OUTCOME_EV = {
 }
 _KNOWN_EV = {
     "hello", "load", "turn", "sync", "shot", "item", "eject", "glass", "phone",
-    "medicine", "wire_cut", "end", "gap",
+    "medicine", "wire_cut", "end", "gap", "shown",
 }  # fmt: skip
 
 
@@ -52,6 +54,7 @@ class Result:
     applied: bool = False  # a Session action ran
     reply: dict | None = None  # line to send back to the mod
     close: bool = False  # drop the connection after replying
+    shown: bool = False  # a `shown` marker: no game change, nothing to re-solve
 
 
 @dataclass
@@ -72,6 +75,10 @@ class BridgeState:
     cuff_seat: str | None = None  # seat that skipped on cuffs, until its next turn begins
     break_seat: str | None = None  # seat whose cuffed flag the next sync may still show stale
     status: str = ""
+    # Display gate: events apply at once, the screen waits for the mod's `shown` marker.
+    gate_on: bool = False  # the mod announced `shown` support in its hello
+    unshown_seq: int | None = None  # newest applied seq whose `shown` has not arrived
+    unshown_at: float = 0.0
 
     def banner(self) -> str:
         """One line for the status/notice area; empty when everything is fine."""
@@ -137,6 +144,11 @@ def accept_game_state(session: Session, bs: BridgeState) -> str:
     return "accepted the game's state" + note
 
 
+def display_released(bs: BridgeState, now: float) -> bool:
+    """True when the screen may show the live state (nothing awaits `shown`, or it timed out)."""
+    return bs.unshown_seq is None or now - bs.unshown_at >= GATE_TIMEOUT
+
+
 def _pause(bs: BridgeState, why: str) -> Result:
     bs.paused = why
     bs.pending = None
@@ -144,7 +156,9 @@ def _pause(bs: BridgeState, why: str) -> Result:
     return Result(f"bridge paused: {why}")
 
 
-def apply_event(session: Session, event: dict, bs: BridgeState) -> Result:
+def apply_event(
+    session: Session, event: dict, bs: BridgeState, now: float | None = None
+) -> Result:
     """Apply one mod event. Never raises on a bad event: it pauses or switches to manual entry."""
     ev = event.get("ev") if isinstance(event, dict) else None
     if not isinstance(event, dict) or event.get("v") != PROTOCOL_V:
@@ -166,16 +180,25 @@ def apply_event(session: Session, event: dict, bs: BridgeState) -> Result:
                 bs.last_seq = seq
                 return _pause(bs, f"events missing before seq {seq}")
         bs.last_seq = seq
+    if ev == "shown":  # `upto` = newest event seq the player has now seen; not a game event
+        if isinstance(event.get("upto"), int) and event["upto"] >= (bs.unshown_seq or 0):
+            bs.unshown_seq = None
+        return Result(bs.status, shown=True)
     try:
-        return _dispatch(session, event, bs, ev)
+        res = _dispatch(session, event, bs, ev)
     except (SessionError, KeyError, ValueError, TypeError, AssertionError, IndexError) as exc:
         return _pause(bs, f"seq {event.get('seq')} {ev}: {exc}")
+    if res.applied and bs.gate_on and isinstance(seq, int):
+        bs.unshown_seq = seq
+        bs.unshown_at = time.monotonic() if now is None else now
+    return res
 
 
 def _hello(bs: BridgeState, event: dict) -> Result:
     last_sync = bs.last_sync
     bs.__init__()  # type: ignore[misc]  # a new connection starts clean
     bs.last_sync = last_sync
+    bs.gate_on = bool(event.get("shown"))
     bs.last_seq = event.get("seq") if isinstance(event.get("seq"), int) else None
     sha = event.get("scripts_sha")
     known = sha is not None and sha == known_scripts_sha()

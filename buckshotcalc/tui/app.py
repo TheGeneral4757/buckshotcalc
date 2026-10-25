@@ -60,6 +60,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -175,6 +176,9 @@ class BuckshotApp(App[None]):
 
         self._result: SearchResult | None = None
         self._solving = False
+        # What the screen shows while the bridge waits for `shown`: (state, result, solving).
+        self._snap: tuple | None = None
+        self._shown_only = False
         self._solve_cancel: threading.Event | None = None
         self._reload_table_missing = False
         # ctrl+t's background build (decision 5): the tracker exists only while it runs.
@@ -206,6 +210,7 @@ class BuckshotApp(App[None]):
             bridge.replay(self.session, self._replay.read_text().splitlines(), self._bridge)
         if self._listen:
             self.run_worker(self._run_bridge(), group="bridge")
+            self.set_interval(0.1, self._gate_tick)
         self._refresh()
         self._request_solve()
 
@@ -215,16 +220,25 @@ class BuckshotApp(App[None]):
         def handle(event: dict) -> bridge.Result:
             res = bridge.apply_event(self.session, event, self._bridge)
             self._bridge.status = res.status
+            self._shown_only = res.shown
             return res
 
         def changed() -> None:
             self._refresh()
-            self._request_solve()
+            if not self._shown_only:
+                self._request_solve()
 
         try:
             await bridge.serve(handle, changed, record=self._record)
         except OSError as exc:
             self._bridge.off = f"bridge: cannot listen on {bridge.PORT} ({exc}), manual entry"
+            self._refresh()
+
+    def _gate_tick(self) -> None:
+        """Timeout fallback: show the live state if `shown` never arrived."""
+        gated = self._bridge.unshown_seq is not None
+        if gated and bridge.display_released(self._bridge, time.monotonic()):
+            self._bridge.unshown_seq = None
             self._refresh()
 
     def _accept_game_state(self) -> None:
@@ -235,10 +249,15 @@ class BuckshotApp(App[None]):
 
     def _view_model(self) -> panels.DashboardViewModel:
         setup = replace(self._setup, focus=self._setup.focus if self._setup_focus else -1)
+        if not bridge.display_released(self._bridge, time.monotonic()) and self._snap:
+            state, result, solving = self._snap
+        else:
+            state, result, solving = self.session.state, self._result, self._solving
+            self._snap = (state, result, solving)
         return panels.DashboardViewModel(
-            state=self.session.state,
-            result=self._result,
-            solving=self._solving,
+            state=state,
+            result=result,
+            solving=solving,
             reload_table_missing=self._reload_table_missing,
             reload_build=self._build.describe() if self._build is not None else None,
             reload_build_stopping=self._build_cancel.is_set(),

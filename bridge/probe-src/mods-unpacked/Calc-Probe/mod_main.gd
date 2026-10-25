@@ -4,9 +4,11 @@ extends Node
 # and writes one JSON object per line (docs/live-bridge.md section 6).
 # Only what a human at the table can see is sent. No bot or test code lives here.
 # Set BR_BRIDGE_DEBUG=1 to also print every line to stdout.
+# Protocol 0.3: events are still sent when the game state changes; after each animated hook
+# returns, a {"ev":"shown","upto":N} marker says the player has now seen everything up to seq N.
 
 const PORT := 47600
-const PROBE_VER := "0.2.0"
+const PROBE_VER := "0.3.0"
 const S := "res://scripts/"
 const HASHED := ["RoundManager", "ItemInteraction", "DealerIntelligence", "ShotgunShooting",
 	"HealthCounter", "ShellEjectManager", "BurnerPhone", "MedicineManager", "HandManager"]
@@ -85,8 +87,8 @@ func _pump(now: int) -> void:
 			if m is Dictionary and m.get("ev") == "hello_ack" and m.get("known") == false:
 				push_warning("[bridge] calc does not know these game script hashes; continuing")
 
-func _send(ev: String, d: Dictionary = {}) -> void:
-	if not _up or not _hello_sent and ev != "hello": return   # nobody listening: drop, never queue forever
+func _send(ev: String, d: Dictionary = {}) -> int:
+	if not _up or not _hello_sent and ev != "hello": return 0   # nobody listening: drop, never queue forever
 	_seq += 1
 	d["v"] = 1
 	d["ev"] = ev
@@ -98,6 +100,12 @@ func _send(ev: String, d: Dictionary = {}) -> void:
 		_out.clear()
 		_dropped += 1
 	_out.append_array((line + "\n").to_utf8_buffer())
+	return _seq
+
+# The hook's animation has finished: everything sent so far is now on the player's screen.
+# reveal_offset hook point (not needed yet): await a per-event delay here before sending.
+func _shown() -> void:
+	if _seq > 0: _send("shown", {"upto": _seq})
 
 func _hello(rm: Object) -> void:
 	var scripts := {}
@@ -110,7 +118,7 @@ func _hello(rm: Object) -> void:
 	var vi := Engine.get_version_info()
 	_send("hello", {"probe": PROBE_VER, "godot": "%d.%d" % [vi.major, vi.minor],
 		"game_ver": str(ProjectSettings.get_setting("application/config/version", "0.0.0")),
-		"mode": "endless" if rm.get("endless") else "campaign",
+		"mode": "endless" if rm.get("endless") else "campaign", "shown": true,
 		"scripts": scripts, "scripts_sha": cat.sha256_text()})
 	if _dropped > 0:
 		_send("gap", {"dropped": _dropped})
@@ -199,6 +207,7 @@ func h_spawn(chain: ModLoaderHookChain, n: int, lives: int, blanks: int, shuffli
 		_send("load", {"kind": _kind, "live": lives, "blank": blanks,
 			"hp": [rm.get("health_player"), rm.get("health_opponent")], "max_hp": _max_hp(rm),
 			"items": _items(), "first_turn": "player"})
+		_shown()
 	return r
 
 func h_player_turn(chain: ModLoaderHookChain):
@@ -235,48 +244,67 @@ func _reveal(shell: String) -> void:
 
 func h_shoot(chain: ModLoaderHookChain, who: String):
 	_aim("player", who == "self")
-	return await chain.execute_next_async([who])
+	var r = await chain.execute_next_async([who])
+	_shown()
+	return r
 
 func h_dealer_shoot(chain: ModLoaderHookChain, who: String):
 	_aim("dealer", who == "self")
-	return await chain.execute_next_async([who])
+	var r = await chain.execute_next_async([who])
+	_shown()
+	return r
 
 # Kill is only ever called for a live shell (blanks never reach it), fatal or not.
 func h_kill(chain: ModLoaderHookChain, who: String, true_death: bool, returning: bool):
 	if not true_death: _reveal("live")
-	return await chain.execute_next_async([who, true_death, returning])
+	var r = await chain.execute_next_async([who, true_death, returning])
+	_shown()
+	return r
 
 # Blank shots end here. Live ones were already sent at Kill, so _shot is empty.
 func h_eject_shot(chain: ModLoaderHookChain):
 	if not _shot.is_empty(): _reveal(_revealed_shell())   # ejection is on screen now
-	return await chain.execute_next_async([])
+	var r = await chain.execute_next_async([])
+	_shown()
+	return r
 
 func h_eject_beer_player(chain: ModLoaderHookChain):
 	_send("eject", {"actor": "player", "cause": "beer", "shell": _revealed_shell()})   # beer shows the shell
-	return await chain.execute_next_async([])
+	var r = await chain.execute_next_async([])
+	_shown()
+	return r
 
 func h_eject_beer_dealer(chain: ModLoaderHookChain):
 	_send("eject", {"actor": "dealer", "cause": "beer", "shell": _revealed_shell()})   # beer shows the shell
-	return await chain.execute_next_async([])
+	var r = await chain.execute_next_async([])
+	_shown()
+	return r
 
 # ---------- items
 func h_player_item(chain: ModLoaderHookChain, item_name: String):
 	_send("item", {"actor": "player", "item": item_name, "stolen": bool(chain.reference_object.get("stealing"))})
-	return await chain.execute_next_async([item_name])
+	var r = await chain.execute_next_async([item_name])
+	_shown()
+	return r
 
 func h_dealer_item(chain: ModLoaderHookChain, item_name: String):
 	_send("item", {"actor": "dealer", "item": item_name, "stolen": bool(chain.reference_object.get("stealing"))})
-	return await chain.execute_next_async([item_name])
+	var r = await chain.execute_next_async([item_name])
+	_shown()
+	return r
 
 # Only runs for the player's own glass (including a stolen one).
 func h_magnifier(chain: ModLoaderHookChain):
 	_send("glass", {"shell": _revealed_shell()})   # the glass shows this shell to the player
-	return await chain.execute_next_async([])
+	var r = await chain.execute_next_async([])
+	_shown()
+	return r
 
 func h_phone(chain: ModLoaderHookChain):
 	_phone_wait = true
 	var r = await chain.execute_next_async([])
 	_phone_wait = false
+	_shown()
 	return r
 
 # Decode the phone line with the game's own translations (any language). No chamber read.
@@ -299,11 +327,15 @@ func h_dialogue(chain: ModLoaderHookChain, text: String):
 # Both seats set overriding_medicine(_adding) just before this call; plain cigarettes leave it false.
 func h_med_player(chain: ModLoaderHookChain):
 	_medicine("player", chain.reference_object)
-	return await chain.execute_next_async([])
+	var r = await chain.execute_next_async([])
+	_shown()
+	return r
 
 func h_med_dealer(chain: ModLoaderHookChain):
 	_medicine("dealer", chain.reference_object)
-	return await chain.execute_next_async([])
+	var r = await chain.execute_next_async([])
+	_shown()
+	return r
 
 func _medicine(actor: String, counter: Object) -> void:
 	if counter.get("overriding_medicine"):
