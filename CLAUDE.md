@@ -89,7 +89,7 @@ and `.venv/bin/pytest` — there is no activated shell.
 - The Inverter on an unresolved shell is a **chance node**, not a flip
   (SPEC.md §5.2). A counts-only model cannot express it. This is the most
   likely place for a subtly wrong implementation — test it explicitly.
-- `saw + beer` wastes the saw. It is legal, it is losing, and it must be
+- `saw + beer` keeps the saw (only a shot resets it; SPEC.md §3.2). It must stay
   reachable in the action space.
 
 ## Testing

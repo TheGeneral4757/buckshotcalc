@@ -82,8 +82,8 @@ def _pop_slot0(state: GameState, shell: Shell) -> GameState:
     """Resolve+pop slot 0 to `shell`, renumber `dealer_knows`, clear `sawed`.
 
     Routed through by every action that consumes the chambered shell: both
-    shots, and Beer. This is the single helper SPEC.md's milestone brief
-    warns must never be duplicated.
+    shots, and Beer (which then restores `sawed`, see `_use_beer`). This is
+    the single helper SPEC.md's milestone brief warns must never be duplicated.
     """
     chamber = _resolve_and_pop(state.chamber, shell)
     dealer_knows = _renumber_dealer_knows(state.dealer_knows)
@@ -312,7 +312,7 @@ def _apply_use(
     elif item is Item.HANDCUFFS:
         outcomes = _use_handcuffs(state)
     elif item is Item.BEER:
-        outcomes = _use_beer(state)
+        outcomes = _use_beer(state, rules)
     elif item is Item.HANDSAW:
         outcomes = _use_handsaw(state)
     elif item is Item.MAGNIFYING_GLASS:
@@ -358,18 +358,22 @@ def _use_handcuffs(state: GameState) -> tuple[Outcome, ...]:
     return ((1.0, new_state),)
 
 
-def _use_beer(state: GameState) -> tuple[Outcome, ...]:
-    """Resolve slot 0, pop it, `sawed=False` — chance node.
+def _use_beer(state: GameState, rules: Rules) -> tuple[Outcome, ...]:
+    """Resolve slot 0, pop it — chance node. The saw survives unless `beer.clears_sawed`.
 
+    VERIFIED (SPEC.md §3.2): only a shot resets the saw, so with the shipped
+    `clears_sawed = false` saw then beer keeps the saw. If the pop empties the
+    chamber, `GameState.canonical` still zeroes `sawed` (SPEC.md §15.14).
     Turn routing is applied by `_apply_use`, not here.
     """
     chamber = state.chamber
     p_live = chamber.p_live()
+    keep = not rules.item_semantics.beer.clears_sawed
     outcomes: list[Outcome] = []
-    if p_live < 1.0:
-        outcomes.append((1.0 - p_live, _pop_slot0(state, Shell.BLANK)))
-    if p_live > 0.0:
-        outcomes.append((p_live, _pop_slot0(state, Shell.LIVE)))
+    for weight, shell in ((1.0 - p_live, Shell.BLANK), (p_live, Shell.LIVE)):
+        if weight > 0.0:
+            popped = _pop_slot0(state, shell)
+            outcomes.append((weight, popped.with_sawed(state.sawed) if keep else popped))
     return tuple(outcomes)
 
 

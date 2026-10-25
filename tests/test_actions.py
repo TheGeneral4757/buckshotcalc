@@ -187,7 +187,7 @@ def test_use_beer_resolves_pops_and_retains_turn():
     assert sum(w for w, _ in outcomes) == pytest.approx(1.0)
     for _, result in outcomes:
         assert len(result.chamber.slots) == 1  # one shell popped
-        assert result.sawed is False
+        assert result.sawed is True  # beer does not clear the saw (SPEC.md §3.2)
         assert result.turn == Player.PLAYER
 
 
@@ -204,22 +204,33 @@ def test_use_handsaw_sets_sawed_and_precondition_blocks_when_already_sawed():
     assert Action(ActionKind.USE, Item.HANDSAW) not in actions
 
 
-def test_saw_then_beer_wastes_the_saw():
-    """saw + beer is legal, loses the saw, and the shell is gone (§3.2, §12.3)."""
+def test_saw_then_beer_keeps_the_saw():
+    """Only a shot resets the saw (SPEC.md §3.2): beer on a non-final shell keeps it."""
     items = (ItemCounts.of(handsaw=1, beer=1), ItemCounts.empty())
-    state = make_state((None,), unknown_live=1, unknown_blank=0, items=items)
+    state = make_state((None, None), unknown_live=1, unknown_blank=1, items=items)
 
     _, sawed_state = apply(state, Action(ActionKind.USE, Item.HANDSAW), RULES)[0]
     assert sawed_state.sawed is True
     assert sawed_state.items_of(Player.PLAYER)[Item.HANDSAW] == 0
 
     outcomes = apply(sawed_state, Action(ActionKind.USE, Item.BEER), RULES)
-    assert len(outcomes) == 1  # guaranteed live shell, resolved deterministically
-    _, final_state = outcomes[0]
-    assert final_state.sawed is False  # saw wasted
-    assert len(final_state.chamber.slots) == 0  # shell ejected
-    assert final_state.items_of(Player.PLAYER)[Item.HANDSAW] == 0
-    assert final_state.items_of(Player.PLAYER)[Item.BEER] == 0
+    assert len(outcomes) == 2
+    for _, final_state in outcomes:
+        assert final_state.sawed is True  # saw survives the eject
+        assert len(final_state.chamber.slots) == 1
+        assert final_state.turn == Player.PLAYER
+    # ...and the next shot still deals the doubled damage, then clears it.
+    _, after = apply(outcomes[0][1], Action(ActionKind.SHOOT_OPPONENT), RULES)[-1]
+    assert after.sawed is False
+
+
+def test_beer_ejecting_last_shell_drops_sawed_by_canonicalization():
+    """SPEC.md §15.14: the reload table cannot carry `sawed`, so an empty chamber zeroes it."""
+    items = (ItemCounts.of(handsaw=1, beer=1), ItemCounts.empty())
+    state = make_state((None,), unknown_live=1, unknown_blank=0, items=items, sawed=True)
+    ((_, final_state),) = apply(state, Action(ActionKind.USE, Item.BEER), RULES)
+    assert len(final_state.chamber.slots) == 0
+    assert final_state.sawed is False
 
 
 def test_use_magnifying_glass_resolves_slot_without_popping():

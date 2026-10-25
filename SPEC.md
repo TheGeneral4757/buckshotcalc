@@ -188,7 +188,7 @@ emptied chamber is *not* a terminal node. See §7.4.
 | Cigarettes | +1 HP, capped at max. May be used at max HP purely to consume the slot | `VERIFIED` | base |
 | Handcuffs | Opponent skips their next turn. Cannot be applied to an already-cuffed opponent. All cuffs clear at end of round | `VERIFIED` | base |
 | Beer | Ejects the chambered shell, revealing it as it ejects | `VERIFIED` | base |
-| Handsaw | Doubles the damage of the chambered live round (1 → 2). **Reverts once the chambered shell is fired or ejected** | `VERIFIED` | base |
+| Handsaw | Doubles the damage of the chambered live round (1 → 2). **Reverts once the chambered shell is fired; ejecting it with Beer does not revert it** | `VERIFIED` (`SegmentManager.gd:14-17`, `RoundManager.gd:264-273`) | base |
 | Magnifying Glass | Reveals the chambered shell | `VERIFIED` | base |
 | Adrenaline | Steal one opponent item and use it immediately. Cannot steal Adrenaline. Expires unused after a few seconds | `VERIFIED` | DoN |
 | Expired Medicine | 50/50: **+2 HP** or **−1 HP** | `VERIFIED` | DoN |
@@ -198,10 +198,15 @@ emptied chamber is *not* a terminal node. See §7.4.
 
 **Two corrections to earlier drafts, both now verified:**
 
-- **The handsaw does NOT persist across turns.** It reverts once the chambered
-  shell is fired *or ejected*. In practice a turn always ends in a shot, so the
-  saw applies to the shot you are about to take — but **saw + beer wastes the
-  saw**, which the solver must model as a real (and losing) action sequence.
+- **The handsaw does NOT persist across turns, but it survives Beer.** It
+  reverts only through `RoundManager.EndTurn` -> `SegmentManager.GrowBarrel`
+  (`SegmentManager.gd:14-17`; `EndTurn` at `RoundManager.gd:264-273`), which
+  every shot calls (`ShotgunShooting.gd:192`, `DealerIntelligence.gd:348`).
+  The Beer branch (`ItemInteraction.gd:130-141`) never touches
+  `barrelSawedOff`, so **saw then beer keeps the saw** for the next shot of
+  the same turn (`VERIFIED`; this corrects an earlier draft that said it
+  wasted the saw). The one exception is Beer ejecting the *last* shell, which
+  calls `StartRound(true)` directly and skips `EndTurn`: see §15.18.
 - **Handcuffs clear at the start of every load** (observed; stronger
   than, and subsuming, "end of round" — a reload is a fresh load, see §15.12),
   and cannot be stacked on an already-cuffed opponent (operator-confirmed).
@@ -433,7 +438,7 @@ Implement exactly. Ambiguity here is the second most likely source of bugs.
 | `SHOOT_OPPONENT` | Chance node on slot 0. Damage opponent only if LIVE (2 if sawed else 1). Pop slot, `sawed = False`, **turn passes regardless of outcome** |
 | `USE(cigarettes)` | `hp = min(hp + 1, max_hp)`. Legal at max HP (consumes the slot with no effect) |
 | `USE(handcuffs)` | Precondition: opponent not already cuffed. Sets opponent cuffed |
-| `USE(beer)` | Resolve slot 0 (chance node), pop it, `sawed = False`. Turn is retained |
+| `USE(beer)` | Resolve slot 0 (chance node), pop it. `sawed` is unchanged (`beer.clears_sawed = false`). Turn is retained |
 | `USE(handsaw)` | `sawed = True`. Precondition: not already sawed |
 | `USE(magnifying_glass)` | Resolve slot 0 (chance node). Turn retained |
 | `USE(burner_phone)` | Resolve a uniformly random unresolved slot with index > 0. No-op if none exists |
@@ -914,7 +919,7 @@ and explained.
 
 Exact hand-computed values for small positions: `L1 B0` (guaranteed live),
 `L0 B1` (guaranteed blank, free turn), `L1 B1` at 1 HP, and every item
-transition in §6.1 including the saw+beer waste case and the inverter chance
+transition in §6.1 including the saw+beer keeps-the-saw case and the inverter chance
 node in §5.2.
 
 ---
@@ -1208,6 +1213,17 @@ change.
      priority order, or if a future priority change moves medicine ahead of
      cigarettes. See `tests/test_solver.py` for a worked example
      (`P(win)` 0.5625 -> 0.5 under a medicine-first order).*
+
+18. **Sawed state across a last-shell Beer** — `VERIFIED` game behaviour,
+    `ASSUMED` approximation. Beer ejecting the last shell calls
+    `StartRound(true)` directly (`ItemInteraction.gd:140-141`), skipping
+    `EndTurn`, so `barrelSawedOff` carries into the next load: the first shot
+    of the new load would deal 2 and the saw item is disabled
+    (`PermissionManager.gd:70`). The reload table is keyed on
+    `(hp_player, hp_dealer, max_hp)` and `GameState.canonical` zeroes `sawed`
+    on an empty chamber, so we do not carry it (widening the key is not
+    justified for a saw-then-beer-on-the-final-shell line). *Impact: nil
+    unless that exact line is played.*
 
 ---
 

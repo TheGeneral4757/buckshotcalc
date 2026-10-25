@@ -68,15 +68,22 @@ retains_turn = true
 [items.beer]
 ejects_chambered_shell = true          # VERIFIED
 reveals_ejected_shell = true           # VERIFIED - revealed as it ejects
-clears_sawed = true                    # VERIFIED - saw reverts on eject (wastes it)
+# VERIFIED (_ref/buckshotroulette ItemInteraction.gd:130-141 beer branch never touches
+# barrelSawedOff; only SegmentManager.gd:14-17 GrowBarrel resets it, via RoundManager.gd:264-273
+# EndTurn after a shot). Beer does NOT clear the saw: saw then beer keeps the saw.
+clears_sawed = false
 retains_turn = true
 
 [items.handsaw]
 damage = 2                             # VERIFIED - replaces base damage of 1
-# VERIFIED: reverts once the chambered shell is FIRED OR EJECTED.
-# It does NOT persist across turns. saw + beer is legal and wastes the saw -
-# the solver must model it as a real (losing) action sequence.
-consumed_on = ["shot_fired", "shell_ejected"]
+# VERIFIED (SegmentManager.gd:14-17 GrowBarrel, reached only from RoundManager.gd:264-273
+# EndTurn, which every shot calls: ShotgunShooting.gd:192, DealerIntelligence.gd:348):
+# reverts once the chambered shell is FIRED. Beer ejecting does not revert it, so saw then beer
+# keeps the saw for the next shot of the same turn. It does NOT persist across turns
+# (a shot always passes through EndTurn). Exception: beer ejecting the LAST shell calls
+# StartRound(true) directly (ItemInteraction.gd:140-141), skipping EndTurn, so the saw would
+# carry into the next load; not modelled, see SPEC.md 15.14.
+consumed_on = ["shot_fired"]
 persists_across_turns = false
 stackable = false                      # cannot saw an already-sawed barrel
 retains_turn = true

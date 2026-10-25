@@ -116,7 +116,7 @@ def test_item_semantics_match_file():
     assert rules.item_semantics.handcuffs.stackable_on_cuffed_target is False
     assert rules.item_semantics.beer.ejects_chambered_shell is True
     assert rules.item_semantics.handsaw.damage == 2
-    assert rules.item_semantics.handsaw.consumed_on == ("shot_fired", "shell_ejected")
+    assert rules.item_semantics.handsaw.consumed_on == ("shot_fired",)
     assert rules.item_semantics.magnifying_glass.reveals_slot == 0
     assert rules.item_semantics.adrenaline.can_steal_adrenaline is False
     assert rules.item_semantics.expired_medicine.heal == 2
