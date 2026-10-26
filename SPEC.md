@@ -674,6 +674,18 @@ None of this is a rules change. Every item here is solver tuning (§10's
 
 ## 8. TUI specification
 
+> **Amendment (2026-10-25): watch mode.** While the live bridge feeds events, the
+> TUI shows a read-only **watch view** (`tui/watch.py`) instead of the entry
+> dashboard below. It has a hero (win %, best move, why), other moves, plan, racks,
+> the shell strip and recent events. The screen updates when the game shows an
+> event, using the per-event reveal delays in `tui/timing.py`, not when the event
+> arrives. It animates changes (`tui/anim.py`). Palette, background (transparent by
+> default, solid optional), number animation, damage looks, motion and reveal scale
+> are user settings (`ctrl+o`, saved to `tui.toml`). The colour table below is the
+> entry dashboard's. Watch mode uses the CRT palettes in `theme.py`, and the same
+> rule holds there: colour is never the only carrier of meaning. `ctrl+e` switches
+> to the entry layout.
+
 Built for a **second monitor**: everything visible simultaneously, no scrolling,
 no drill-down. One glance answers "what do I do"; a second answers "why".
 

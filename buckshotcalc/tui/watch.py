@@ -297,7 +297,8 @@ def _alt_bars(vm, w: int = SIDE_W) -> list[Ln]:
         ln.t(anim.eighth_bar(c.value, 8), "acc" if top else "dim")
         ln.t(" " + f"{v:.1f}".rjust(5), "acc" if top else "fg")
         if not top:
-            ln.t("  " + f"{v - best:.1f}".rjust(5), "dim")
+            gap = v - best
+            ln.t("  " + ("=" if abs(gap) < 0.05 else f"{gap:.1f}").rjust(5), "dim")
         out.append(ln.clip(w))
     return out
 
@@ -352,7 +353,7 @@ def plan_lines(plan, limit: int = 7) -> list[Ln]:
             conn = "└" if i == len(kids) - 1 else "├"
             word = c.label
             if "/" in c.label:  # outcomes merged because the plan is the same either way
-                word = "then" if len(kids) == 1 else "either"
+                word = "then" if len(kids) == 1 else "either way"
             lab = Ln().t(indent + conn + " ", "dim").t(word.ljust(6) + " ", _live_role(word))
             if c.action is None:
                 out.append(lab.t(c.end or "", "dim"))
@@ -388,8 +389,6 @@ def _rack(vm, st, fr, seat: Player, label: str) -> list[Ln]:
     hp = state.hp[seat.value]
     head = Ln().t(label + " ", "dim")
     head.c.extend(_pips(hp, state.max_hp, st, fr, seat.value).c)
-    if st.d4 and seat is vm.seat and hp == 1:
-        head.t("  CRITICAL", "bad+" if fr.beat_bright else "dim")
     tokens: list[Ln] = []
     for item, n in state.items_of(seat).held():
         tokens.append(L(item_tag(item) + (f"×{n}" if n > 1 else ""), "fg"))
@@ -413,13 +412,13 @@ def _rack(vm, st, fr, seat: Player, label: str) -> list[Ln]:
 
 
 def _right(vm, st, fr) -> list[Ln]:
-    out = [L("other moves", "dim")]
     alts = _alt_bars(vm)
+    out = [L("other moves" if alts or vm.state.turn is vm.seat else "dealer's turn", "dim")]
     if alts:
         out.extend(alts)
     else:
         dealer = vm.state.turn is not vm.seat
-        out.append(L("dealer is moving" if dealer else "nothing to choose yet", "dim"))
+        out.append(L("waiting on the dealer" if dealer else "nothing to choose yet", "dim"))
     out.append(Ln())
     out.append(L("this round", "dim"))
     h = fr.history
@@ -530,7 +529,9 @@ def _hero(vm, st: Settings, fr: WatchFrames) -> list[Ln]:
     frame_role = "dim" if dealer_turn else "fr"
     if st.d1 and not dealer_turn and hp <= 2:
         frame_role = "bad" if hp <= 1 else "warn"
-    title = L("dealer" if dealer_turn else "your move", "dim")
+    critical = st.d4 and hp == 1 and not dealer_turn  # D4: the tag beats with the pips
+    title = L("dealer" if dealer_turn else "CRITICAL - your move" if critical else "your move",
+              ("bad+" if fr.beat_bright else "bad") if critical else "dim")
     if fr.stamp_on:
         for s in _stamps(vm):
             title.t(" ━ ", "dim").t(s, "warn")
@@ -675,7 +676,8 @@ def build_lines(vm, st: Settings, fr: WatchFrames) -> list[Ln]:
     left = _recap(vm) if vm.state.winner() is not None else _hero(vm, st, fr)
     out.extend(hcat([(HERO_W, left), (SIDE_W, _right(vm, st, fr))], 2))
     out.append(Ln())
-    out.extend(_shell_rows(vm, st, fr))
+    if vm.state.winner() is None:  # a finished round has no gun to show
+        out.extend(_shell_rows(vm, st, fr))
     out.append(Ln())
     events = list(vm.events[-3:])
     if not events:
