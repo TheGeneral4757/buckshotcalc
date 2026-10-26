@@ -119,14 +119,16 @@ class Ln:
         return self
 
     def sp(self, k: int) -> Ln:
-        return self.t(" " * k) if k > 0 else self
+        # role "sp" is styled like "fg" but kept as its own run: SVG exports drop the offset
+        # of a run that starts with spaces, so padding must not merge into the text after it
+        return self.t(" " * k, "sp") if k > 0 else self
 
     def pad(self, w: int) -> Ln:
         return self.sp(w - self.n)
 
     def lead(self, k: int) -> Ln:
         if k > 0:
-            self.c[:0] = [(" ", "fg")] * k
+            self.c[:0] = [(" ", "sp")] * k
         return self
 
     def ctr(self, w: int) -> Ln:
@@ -209,7 +211,7 @@ def to_text(lines: list[Ln], st: Settings) -> Text:
         s = cache.get(role)
         if s is None:
             bold = role.endswith("+")
-            token = {"fr": "frame"}.get(role.rstrip("+"), role.rstrip("+"))
+            token = {"fr": "frame", "sp": "fg"}.get(role.rstrip("+"), role.rstrip("+"))
             s = cache[role] = theme.style(st, token, bold=bold)
         return s
 
@@ -290,7 +292,7 @@ def _alt_bars(vm, w: int = SIDE_W) -> list[Ln]:
     for i, c in enumerate(res.children[:4]):
         v = c.value * 100
         top = i == 0
-        ln = Ln().t(("▸ " if top else "  ") + short_action(c.action).ljust(14)[:14],
+        ln = Ln().t(("▸ " if top else "  ") + short_action(c.action).ljust(14)[:14] + " ",
                     "acc" if top else "fg")
         ln.t(anim.eighth_bar(c.value, 8), "acc" if top else "dim")
         ln.t(" " + f"{v:.1f}".rjust(5), "acc" if top else "fg")
@@ -348,7 +350,10 @@ def plan_lines(plan, limit: int = 7) -> list[Ln]:
             if len(out) >= limit:
                 return
             conn = "└" if i == len(kids) - 1 else "├"
-            lab = Ln().t(indent + conn + " ", "dim").t(c.label.ljust(6) + " ", _live_role(c.label))
+            word = c.label
+            if "/" in c.label:  # outcomes merged because the plan is the same either way
+                word = "then" if len(kids) == 1 else "either"
+            lab = Ln().t(indent + conn + " ", "dim").t(word.ljust(6) + " ", _live_role(word))
             if c.action is None:
                 out.append(lab.t(c.end or "", "dim"))
             else:
@@ -535,7 +540,7 @@ def _hero(vm, st: Settings, fr: WatchFrames) -> list[Ln]:
     if fr.wipe is not None:
         for ln in lines:
             for i in range(fr.wipe, ln.n):
-                ln.c[i] = (" ", "fg")
+                ln.c[i] = (" ", "sp")
     return lines
 
 

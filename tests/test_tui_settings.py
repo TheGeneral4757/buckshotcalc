@@ -72,3 +72,13 @@ def test_transparent_styles_have_no_background():
 def test_solid_style_has_background():
     st = theme.style(settings.Settings(background="solid"), "fg")
     assert st.bgcolor is not None
+
+
+def test_reveal_scale_roundtrips_and_rejects_unknown_values(tmp_path):
+    p = tmp_path / "t.toml"
+    settings.save(settings.Settings(reveal_scale=0.5), p)
+    assert settings.load(p).reveal_scale == 0.5
+    p.write_text("reveal_scale = 7\n")
+    assert settings.load(p).reveal_scale == 1.0
+    p.write_text("reveal_scale = 0\n")
+    assert settings.load(p).reveal_scale == 0.0
