@@ -63,6 +63,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import NamedTuple
 
 from textual.app import App, ComposeResult
 from textual.containers import Vertical
@@ -80,14 +81,43 @@ from buckshotcalc.engine.state import (
     Player,
     Shell,
 )
-from buckshotcalc.tui import analysis, bridge, panels
+from buckshotcalc.tui import analysis, anim, bridge, panels, theme, timing
+from buckshotcalc.tui import settings as settings_mod
 from buckshotcalc.tui.panels import SetupFields
 from buckshotcalc.tui.session import Session, SessionError
+from buckshotcalc.tui.settings_screen import SettingsScreen
+from buckshotcalc.tui.watchdriver import WatchDriver
 
 #: The two-choice answer keys. `←`/`→` rather than letters, because letters
 #: belong to items and a modal prompt that borrows one is exactly the "this
 #: key means two things" problem the redesign removed.
 _LEFT_RIGHT_SHELL = {"left": Shell.BLANK, "right": Shell.LIVE}
+
+class _Snap(NamedTuple):
+    """What the screen shows until the reveal time passes (the display gate)."""
+
+    state: GameState
+    result: SearchResult | None
+    solving: bool
+    log: tuple[str, ...]
+    plan: analysis.PlanNode | None
+    forecast: tuple[analysis.ForecastRow, ...]
+
+
+def _taken_action(e: object) -> Action | None:
+    """The player action a bridge event reports, for the round recap."""
+    if not isinstance(e, dict) or e.get("actor") != "player":
+        return None
+    if e.get("ev") == "shot":
+        kind = ActionKind.SHOOT_SELF if e.get("target") == "self" else ActionKind.SHOOT_OPPONENT
+        return Action(kind)
+    if e.get("ev") == "item" and not e.get("stolen"):
+        try:
+            return Action(ActionKind.USE, Item.from_config_name(str(e["item"]).replace(" ", "_")))
+        except (KeyError, ValueError):
+            return None
+    return None
+
 
 class _BuildStopped(Exception):
     """Raised from the build's progress callback to stop it (decision 5).
@@ -163,8 +193,11 @@ class BuckshotApp(App[None]):
         listen: bool = False,
         record: Path | None = None,
         replay: Path | None = None,
+        settings: settings_mod.Settings | None = None,
     ) -> None:
         super().__init__()
+        self.settings = settings if settings is not None else settings_mod.load()
+        timing.REVEAL_SCALE = self.settings.reveal_scale
         self._listen, self._record, self._replay = listen, record, replay
         self._bridge = bridge.BridgeState()
         self.rules: Rules = load_rules(rules_path)
@@ -177,8 +210,25 @@ class BuckshotApp(App[None]):
         self._result: SearchResult | None = None
         self._solving = False
         # What the screen shows until the reveal time: (state, result, solving).
-        self._snap: tuple | None = None
+        self._snap: _Snap | None = None
         self._gated_view = False
+        # Watch view (docs/ui-roadmap.md phase 1): shown once the bridge has fed events.
+        self._anim = WatchDriver(self.settings)
+        self._bridge_seen = False
+        self._manual = False  # ctrl+e: force the entry layout
+        self._tick_timer = None
+        self._last_vm: panels.DashboardViewModel | None = None
+        self._last_frames = None
+        self._bg_solid: bool | None = None
+        self._load_number = 1
+        self._plan: analysis.PlanNode | None = None
+        self._forecast: tuple[analysis.ForecastRow, ...] = ()
+        self._result_state: GameState | None = None
+        # (done, total, nodes) from the solver thread; the 25 fps tick reads it.
+        self._progress: tuple[int, int, int] | None = None
+        self._root_labels: tuple[str, ...] = ()
+        self._recap = analysis.RoundRecap()
+        self._recap_pending: list[tuple[GameState, Action, float, Action]] = []
         self._solve_cancel: threading.Event | None = None
         self._reload_table_missing = False
         # ctrl+t's background build (decision 5): the tracker exists only while it runs.
@@ -207,7 +257,8 @@ class BuckshotApp(App[None]):
     def on_mount(self) -> None:
         self.set_focus(None)
         if self._replay is not None:
-            bridge.replay(self.session, self._replay.read_text().splitlines(), self._bridge)
+            done = bridge.replay(self.session, self._replay.read_text().splitlines(), self._bridge)
+            self._bridge_seen = bool(done)
         if self._listen:
             self.run_worker(self._run_bridge(), group="bridge")
             self.set_interval(0.1, self._gate_tick)
@@ -218,8 +269,20 @@ class BuckshotApp(App[None]):
 
     async def _run_bridge(self) -> None:
         def handle(event: dict) -> bridge.Result:
+            self._bridge_seen = True
+            rec = self._recommendation_for(_taken_action(event))
             res = bridge.apply_event(self.session, event, self._bridge)
             self._bridge.status = res.status
+            if rec is not None and (res.applied or self._bridge.pending is not None):
+                self._recap_pending.append(rec)
+            if isinstance(event, dict) and event.get("ev") == "load" and res.applied:
+                if event.get("kind") == "new_round":
+                    self._round_number += 1
+                    self._load_number = 1
+                    self._recap = analysis.RoundRecap()
+                    self._recap_pending.clear()
+                else:
+                    self._load_number += 1
             return res
 
         def changed() -> None:
@@ -237,26 +300,46 @@ class BuckshotApp(App[None]):
         if self._gated_view and bridge.display_released(self._bridge, time.monotonic()):
             self._refresh()
 
+    def _recommendation_for(
+        self, taken: Action | None
+    ) -> tuple[GameState, Action, float, Action] | None:
+        """The calc's pick for the current position, paired with what the player did (R1)."""
+        res = self._result
+        if taken is None or res is None or not res.children:
+            return None
+        if self._result_state != self.session.state:
+            return None
+        best = res.children[0]
+        if taken.item is Item.ADRENALINE and best.action.item is Item.ADRENALINE:
+            taken = best.action  # which item it steals is a later event
+        return (self.session.state, best.action, best.value, taken)
+
     def _accept_game_state(self) -> None:
         self._status = bridge.accept_game_state(self.session, self._bridge)
         self._request_solve()
 
     # -- rendering (no solving happens here) -------------------------------
 
+    def _watching(self) -> bool:
+        """Watch layout while the bridge is feeding events; entry layout otherwise."""
+        return self._bridge_seen and not self._bridge.off and not self._manual
+
     def _view_model(self) -> panels.DashboardViewModel:
         setup = replace(self._setup, focus=self._setup.focus if self._setup_focus else -1)
         self._gated_view = (
             not bridge.display_released(self._bridge, time.monotonic()) and self._snap is not None
         )
-        if self._gated_view:
-            state, result, solving = self._snap
-        else:
-            state, result, solving = self.session.state, self._result, self._solving
-            self._snap = (state, result, solving)
+        if not self._gated_view:
+            self._snap = _Snap(
+                self.session.state, self._result, self._solving,
+                self.session.recent_log(_LOG_LINES), self._plan, self._forecast,
+            )
+        snap = self._snap
+        assert snap is not None
         return panels.DashboardViewModel(
-            state=state,
-            result=result,
-            solving=solving,
+            state=snap.state,
+            result=snap.result,
+            solving=snap.solving,
             reload_table_missing=self._reload_table_missing,
             reload_build=self._build.describe() if self._build is not None else None,
             reload_build_stopping=self._build_cancel.is_set(),
@@ -265,7 +348,7 @@ class BuckshotApp(App[None]):
             bridge_alert=self._bridge.off or self._bridge.warn,
             bridge_line=f"live from the game · last event: {self._bridge.status}"
             if self._bridge.status else "",
-            log=self.session.recent_log(_LOG_LINES),
+            log=snap.log,
             prompt=self._pending.prompt if self._pending is not None else "",
             status=self._status,
             round_number=self._round_number,
@@ -276,12 +359,80 @@ class BuckshotApp(App[None]):
             ),
             pending_use=self._prefix == "use",
             pending_remove=self._prefix == "remove",
+            plan=snap.plan,
+            forecast=snap.forecast,
+            recap=self._recap.rows(),
+            events=snap.log[-3:],
+            load_number=self._load_number,
         )
 
+    def _board(self) -> Static:
+        return self.screen_stack[0].query_one("#board", Static)  # a modal may be on top
+
     def _refresh(self) -> None:
-        self.query_one("#board", Static).update(
-            panels.render_dashboard(self._view_model(), self.rules)
-        )
+        vm = self._view_model()
+        self._last_vm = vm
+        board = self._board()
+        watching = self._watching()
+        self._apply_background(watching and self.settings.background == "solid")
+        if not watching:
+            self._anim.forget()
+            board.update(panels.render_dashboard(vm, self.rules))
+            return
+        now = time.monotonic()
+        self._anim.observe(vm, now)
+        self._anim.set_progress(self._progress if vm.solving else None, self._root_labels)
+        self._last_frames = self._anim.frames(now)
+        board.update(panels.render_watch(vm, self.settings, self._last_frames))
+        self._ensure_ticking(now)
+
+    # -- the 25 fps tick: runs only while something on screen is moving ----------
+
+    def _ensure_ticking(self, now: float) -> None:
+        if self._tick_timer is None and self._anim.busy(now):
+            self._tick_timer = self.set_interval(1 / anim.FPS, self._tick)
+
+    def _stop_ticking(self) -> None:
+        if self._tick_timer is not None:
+            self._tick_timer.stop()
+            self._tick_timer = None
+
+    def _tick(self) -> None:
+        vm = self._last_vm
+        if vm is None or not self._watching():
+            self._stop_ticking()
+            return
+        now = time.monotonic()
+        self._anim.set_progress(self._progress if vm.solving else None, self._root_labels)
+        frames = self._anim.frames(now)
+        if frames != self._last_frames:
+            self._last_frames = frames
+            self._board().update(panels.render_watch(vm, self.settings, frames))
+        if not self._anim.busy(now):
+            self._stop_ticking()
+
+    def _apply_background(self, solid: bool) -> None:
+        """Paint the palette's background on the whole screen only in 'solid' mode."""
+        if solid == self._bg_solid:
+            return
+        self._bg_solid = solid
+        colour = theme.palette_for(self.settings).bg_solid if solid else "transparent"
+        self.screen_stack[0].styles.background = colour
+
+    # -- settings overlay (ctrl+o) -------------------------------------------------
+
+    def _open_settings(self) -> None:
+        self.push_screen(SettingsScreen(self.settings, self._set_settings, self._save_settings))
+
+    def _set_settings(self, new: settings_mod.Settings) -> None:
+        self.settings = new
+        self._anim.set_settings(new)
+        timing.REVEAL_SCALE = new.reveal_scale
+        self._bg_solid = None  # palette may have changed under a solid background
+        self._refresh()
+
+    def _save_settings(self, new: settings_mod.Settings) -> None:
+        settings_mod.save(new)
 
     # -- background solving -------------------------------------------------
 
@@ -301,15 +452,47 @@ class BuckshotApp(App[None]):
             return
         self._reload_table_missing = False
         self._solving = True
+        self._progress = (0, 1, 0)
+        self._root_labels = self._labels_for(state)
         self._refresh()
+
+        def on_progress(done: int, total: int, nodes: int) -> None:
+            self._progress = (done, total, nodes)  # read by the 25 fps tick
+
+        def work():
+            result = self.solver.evaluate(state, cancel, on_progress)
+            plan, forecast = None, ()
+            if not cancel.is_set():  # derived panels are computed here, never on the UI thread
+                if state.turn is Player.PLAYER and result.children:
+                    plan = analysis.plan_tree(self.solver, state)
+                elif state.turn is Player.DEALER and state.winner() is None and (
+                    not state.chamber.is_empty
+                ):
+                    forecast = analysis.dealer_forecast(state, self.rules, self.solver)
+            return result, plan, forecast
+
         try:
-            result = await asyncio.to_thread(self.solver.evaluate, state, cancel)
+            result, plan, forecast = await asyncio.to_thread(work)
         except SearchCancelled:
             return
         if state == self.session.state:
-            self._result = result
+            self._result, self._result_state = result, state
+            self._plan, self._forecast = plan, forecast
             self._solving = False
+            for before, rec, rec_value, taken in self._recap_pending:
+                self._recap.record(before, rec, rec_value, taken, result.value)
+            self._recap_pending.clear()
             self._refresh()
+
+    def _labels_for(self, state: GameState) -> tuple[str, ...]:
+        """Root move names in the solver's order, to name the move being checked (P2)."""
+        s = state.canonical()
+        if s.winner() is not None or s.chamber.is_empty or s.turn is not Player.PLAYER:
+            return ()
+        return tuple(
+            panels.plain_action(analysis.action_label(a, Player.PLAYER)).lower()
+            for a in legal_actions(s, self.rules)
+        )
 
     def _toggle_reload_build(self) -> None:
         """`ctrl+t` — build the reload table in the background, or stop that build."""
@@ -354,6 +537,9 @@ class BuckshotApp(App[None]):
         key = event.key
         char = getattr(event, "character", None)
         self._status = ""
+        if key == "ctrl+o":
+            self._open_settings()
+            return
         try:
             self._dispatch(key, char)
         except SessionError as exc:
@@ -405,8 +591,12 @@ class BuckshotApp(App[None]):
         if key == "ctrl+t":
             self._toggle_reload_build()
             return
+        if key == "ctrl+e":
+            self._manual = not self._manual
+            return
         if key == "ctrl+q":
             self._build_cancel.set()  # a running build stops at its next step
+            self._stop_ticking()
             self.exit()
             return
         if char is not None and char.isalpha():
@@ -757,6 +947,9 @@ class BuckshotApp(App[None]):
             self._setup.live, self._setup.blank, max_hp=self._setup.max_hp
         )
         self._round_number += 1
+        self._load_number = 1
+        self._recap = analysis.RoundRecap()
+        self._recap_pending.clear()
         self._status = (
             f"round {self._round_number}: {self._setup.live} live and "
             f"{self._setup.blank} blank, {self._setup.max_hp} health each"
@@ -766,6 +959,7 @@ class BuckshotApp(App[None]):
     def _reload_gun(self) -> None:
         """`ctrl+l` — the gun was reloaded mid-round; health and items carry."""
         self.session.new_load(self._setup.live, self._setup.blank)
+        self._load_number += 1
         self._status = (
             f"gun reloaded: {self._setup.live} live and {self._setup.blank} blank"
         )

@@ -650,11 +650,19 @@ _FOOTER = (
 
 
 def _pause_box(vm) -> list[Ln]:
-    reason = vm.bridge_paused or ""
-    keys = (Ln().t("ctrl+g", "acc").t(" take the game's state   ", "dim")
-            .t("ctrl+z", "acc").t(" undo   ", "dim").t("ctrl+e", "acc").t(" enter by hand", "dim"))
-    inner = [L("BRIDGE PAUSED", "warn+"), L(reason[:64], "fg"), Ln(), keys]
-    return frame(inner, 70, L("needs you", "dim"), "warn")
+    """O1: a yellow box that replaces the hero until the pause is resolved."""
+    iw = HERO_W - 4
+    inner = [
+        Ln(),
+        L("BRIDGE PAUSED", "warn+").ctr(iw),
+        L(vm.bridge_paused or "", "fg").clip(iw).ctr(iw),
+        Ln(),
+        Ln().t("ctrl+g", "acc").t(" take the game's state", "dim").ctr(iw),
+        Ln().t("ctrl+z", "acc").t(" undo   ", "dim").t("ctrl+e", "acc").t(" enter by hand", "dim")
+        .ctr(iw),
+    ]
+    inner += [Ln()] * (10 - len(inner))
+    return frame(inner, HERO_W, L("needs you", "dim"), "warn")
 
 
 def build_lines(vm, st: Settings, fr: WatchFrames) -> list[Ln]:
@@ -676,7 +684,7 @@ def build_lines(vm, st: Settings, fr: WatchFrames) -> list[Ln]:
     out.append(L(_FOOTER, "dim"))
     out = [ln.pad(W).clip(W) for ln in out]
     if vm.bridge_paused is not None:
-        overlay(out, _pause_box(vm), 4, (W - 70) // 2)
+        overlay(out, _pause_box(vm), 1, 0)
     return out
 
 
