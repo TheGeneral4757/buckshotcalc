@@ -2,7 +2,7 @@
 
     .venv/bin/python scripts/watch_shots.py [OUT_DIR]
 
-Drives the real app with Textual's pilot at 200x50 through hand-built sessions (a stub
+Drives the real app with Textual's pilot at 200x50 (or `size`) through hand-built sessions (a stub
 reload table, so nothing is built) and writes <name>.svg and <name>.txt per screen.
 """
 
@@ -60,7 +60,7 @@ def ended() -> GameState:
     return GameState.create(chamber, (2, 0), 4, Player.PLAYER)
 
 
-LOG = ("dealer → SELF  BLANK  (no damage)", "you used the handcuffs",
+LOG = ("dealer shot itself: blank (no damage)", "you used the handcuffs",
        "you used the handsaw")
 
 
@@ -83,15 +83,17 @@ async def settle(app, pilot) -> None:
 
 
 def text_export(app, st) -> str:
-    con = Console(width=200, record=True, file=io.StringIO(), force_terminal=False, no_color=True)
-    con.print(panels.render_watch(app._last_vm, st, app._last_frames))
+    w, h = app.size
+    con = Console(width=w, height=h, record=True, file=io.StringIO(), force_terminal=False,
+                  no_color=True)
+    con.print(panels.render_watch(app._last_vm, st, app._last_frames), height=h)
     return con.export_text()
 
 
-async def shoot(name, st, prep, post=None, solve=True) -> None:
+async def shoot(name, st, prep, post=None, solve=True, size=(200, 50)) -> None:
     app = BuckshotApp(settings=st)
     app.solver._reload_table = TABLE
-    async with app.run_test(size=(200, 50)) as pilot:
+    async with app.run_test(size=size) as pilot:
         app._bridge_seen = True
         app._bridge.status = "shot"
         prep(app)

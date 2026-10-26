@@ -361,6 +361,18 @@ def test_log_records_plain_language_events():
     assert s.log[-1] == "you used GLASS → LIVE"
 
 
+def test_shot_log_lines_are_plain_english():
+    s = _session(_state(2, 2, turn=Player.DEALER))
+    s.record_shot(at_self=True, shell=Shell.BLANK)
+    assert s.log[-1] == "dealer shot itself: blank (no damage)"
+    s = _session(_state(2, 2, turn=Player.PLAYER))
+    s.record_shot(at_self=False, shell=Shell.LIVE)
+    assert s.log[-1] == "you shot the dealer: live (dealer 4→3)"
+    s = _session(_state(2, 2, turn=Player.DEALER))
+    s.record_shot(at_self=False, shell=Shell.LIVE)
+    assert s.log[-1] == "dealer shot you: live (you 4→3)"
+
+
 def test_undo_appends_a_reversal_narration_not_just_pops_log():
     items = (ItemCounts.of(magnifying_glass=1), ItemCounts.empty())
     s = _session(_state(1, 1, items=items))

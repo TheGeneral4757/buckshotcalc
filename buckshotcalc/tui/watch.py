@@ -33,8 +33,12 @@ from buckshotcalc.tui import analysis, anim, theme
 from buckshotcalc.tui.settings import Settings
 
 W = 100  # the whole view
+NARROW_W = 80  # below W the side column stacks under the hero and the view is this wide
 HERO_W = 58
 SIDE_W = 40
+SIDE_H = 21  # fixed top block: other moves 5 + this round 3 + plan 7 + gap 1 + racks 4 + gaps
+HERO_H = 12  # the narrow layout's fixed hero block (the recap card, 15, grows it once at round end)
+BIG_EXTRA = 5  # rows the 2x win-% numeral adds to the hero
 _SPARK = "▁▂▃▄▅▆▇█"
 
 ITEM_TAG: dict[Item, tuple[str, str]] = {
@@ -211,7 +215,8 @@ def to_text(lines: list[Ln], st: Settings) -> Text:
         s = cache.get(role)
         if s is None:
             bold = role.endswith("+")
-            token = {"fr": "frame", "sp": "fg"}.get(role.rstrip("+"), role.rstrip("+"))
+            base = role.rstrip("+")
+            token = {"fr": "frame", "sp": "fg", "dfr": "dim"}.get(base, base)
             s = cache[role] = theme.style(st, token, bold=bold)
         return s
 
@@ -346,15 +351,17 @@ def plan_lines(plan, limit: int = 7) -> list[Ln]:
         row = row if row is not None else Ln()
         row.c.extend(_chain_ln(parts, last.action is None).c)
         out.append(row)
-        kids = last.children
+        # a branch cut off at the depth limit ("...") is not a step, so it gets no row
+        kids = [c for c in last.children if c.action is not None or c.end != "..."]
+        words = [("then" if len(kids) == 1 else "either way") if "/" in c.label else c.label
+                 for c in kids]
         for i, c in enumerate(kids):
             if len(out) >= limit:
                 return
             conn = "└" if i == len(kids) - 1 else "├"
-            word = c.label
-            if "/" in c.label:  # outcomes merged because the plan is the same either way
-                word = "then" if len(kids) == 1 else "either way"
-            lab = Ln().t(indent + conn + " ", "dim").t(word.ljust(6) + " ", _live_role(word))
+            word = words[i]
+            lab = Ln().t(indent + conn + " ", "dim").t(
+                word.ljust(max(map(len, words))) + " ", _live_role(word))
             if c.action is None:
                 out.append(lab.t(c.end or "", "dim"))
             else:
@@ -412,25 +419,27 @@ def _rack(vm, st, fr, seat: Player, label: str) -> list[Ln]:
 
 
 def _right(vm, st, fr) -> list[Ln]:
-    alts = _alt_bars(vm)
-    out = [L("other moves" if alts or vm.state.turn is vm.seat else "dealer's turn", "dim")]
-    if alts:
-        out.extend(alts)
-    else:
-        dealer = vm.state.turn is not vm.seat
-        out.append(L("waiting on the dealer" if dealer else "nothing to choose yet", "dim"))
-    out.append(Ln())
-    out.append(L("this round", "dim"))
-    h = fr.history
-    if h:
-        out.append(Ln().t(spark(h[-16:]), "good").t(f"  {h[0]:.0f}% → {h[-1]:.0f}%", "fg"))
-    else:
-        out.append(L("-", "dim"))
-    plan = plan_lines(vm.plan) if vm.state.turn is vm.seat and not _withheld(vm) else []
-    if plan:
+    out: list[Ln] = []
+    if vm.state.winner() is None:  # the recap card already says what a finished round was
+        alts = _alt_bars(vm)
+        out.append(L("other moves" if alts or vm.state.turn is vm.seat else "dealer's turn", "dim"))
+        if alts:
+            out.extend(alts)
+        else:
+            dealer = vm.state.turn is not vm.seat
+            out.append(L("waiting on the dealer" if dealer else "nothing to choose yet", "dim"))
         out.append(Ln())
-        out.extend(plan)
-    out.append(Ln())
+        out.append(L("this round", "dim"))
+        h = fr.history
+        if h:
+            out.append(Ln().t(spark(h[-16:]), "good").t(f"  {h[0]:.0f}% → {h[-1]:.0f}%", "fg"))
+        else:
+            out.append(L("-", "dim"))
+        plan = plan_lines(vm.plan) if vm.state.turn is vm.seat and not _withheld(vm) else []
+        if plan:
+            out.append(Ln())
+            out.extend(plan)
+        out.append(Ln())
     out.extend(_rack(vm, st, fr, vm.seat, "you"))
     out.extend(_rack(vm, st, fr, vm.seat.other, "dlr"))
     return out
@@ -475,7 +484,31 @@ def _stamps(vm) -> list[str]:
     return out
 
 
-def _hero(vm, st: Settings, fr: WatchFrames) -> list[Ln]:
+def _tint_role(vm, st: Settings, fr: WatchFrames) -> str | None:
+    """D1 + D4: the role the dim / frame cells of the whole view shift to, or None.
+
+    warn at 2 HP, bad at 1 or less. With the heartbeat on, the dark half of the beat drops
+    the tint, so the view pulses; the pips and the CRITICAL word carry it without colour."""
+    hp = vm.state.hp[vm.seat.value]
+    if not st.d1 or hp > 2 or (st.d4 and not fr.beat_bright):
+        return None
+    return "bad" if hp <= 1 else "warn"
+
+
+def _tint(lines: list[Ln], role: str) -> None:
+    for ln in lines:
+        ln.c = [(ch, role if r in ("dim", "fr", "dfr") else r) for ch, r in ln.c]
+
+
+def _double(rows: list[tuple[str, str]], iw: int) -> list[tuple[str, str]]:
+    """2x numeral: every cell twice across and every row twice down (falls back if too wide)."""
+    wide = [("".join(c * 2 for c in r), role) for r, role in rows]
+    if any(len(r) > iw for r, _ in wide):
+        return rows
+    return [x for x in wide for _ in (0, 1)]
+
+
+def _hero(vm, st: Settings, fr: WatchFrames, big: bool = False) -> list[Ln]:
     w = HERO_W
     iw = w - 4
     state = vm.state
@@ -491,8 +524,11 @@ def _hero(vm, st: Settings, fr: WatchFrames) -> list[Ln]:
         text = anim.fmt_pct(win) if win is not None else "?"
         role = "dim" if thinking else "fg" if dealer_turn else "acc"
         rows = [(r, role) for r in anim.big(text)]
-        if st.d1 and role == "acc" and hp <= 2:
-            rows = [(r, "bad" if hp <= 1 else "warn") for r, _ in rows]
+    tint = _tint_role(vm, st, fr)
+    if tint is not None:  # D1; a stale (thinking) number stays dim
+        rows = [(r, tint if role in ("acc", "fg") else role) for r, role in rows]
+    if big:
+        rows = _double(rows, iw)
 
     inner = [Ln().ctr(iw)]
     for r, role in rows:
@@ -526,18 +562,18 @@ def _hero(vm, st: Settings, fr: WatchFrames) -> list[Ln]:
         inner.append(L(best, "acc" if (fr.pulse_bright or not pulse) else "fg").ctr(iw))
         inner.append(L("" if withheld or vm.result is None else _why(vm), "dim").ctr(iw))
 
-    frame_role = "dim" if dealer_turn else "fr"
-    if st.d1 and not dealer_turn and hp <= 2:
-        frame_role = "bad" if hp <= 1 else "warn"
-    critical = st.d4 and hp == 1 and not dealer_turn  # D4: the tag beats with the pips
-    title = L("dealer" if dealer_turn else "CRITICAL - your move" if critical else "your move",
+    # "dfr" is "dim" for the dealer's frame; a role of its own so crack / static (which edit
+    # border cells by role) never touch the dim title
+    frame_role = "dfr" if dealer_turn else "fr"
+    critical = st.d4 and hp == 1  # D4: the tag beats with the pips
+    title = L(("CRITICAL - dealer's turn" if critical else "dealer") if dealer_turn
+              else "CRITICAL - your move" if critical else "your move",
               ("bad+" if fr.beat_bright else "bad") if critical else "dim")
     if fr.stamp_on:
         for s in _stamps(vm):
             title.t(" ━ ", "dim").t(s, "warn")
-    fx = not dealer_turn  # crack / static would also hit the dim title of the dealer frame
-    lines = frame(inner, w, title, frame_role, hp=hp if fx else None, st=st,
-                  static_t=fr.static_t if fx and hp == 1 else None)
+    lines = frame(inner, w, title, frame_role, hp=hp, st=st,
+                  static_t=fr.static_t if hp == 1 else None)
     if fr.wipe is not None:
         for ln in lines:
             for i in range(fr.wipe, ln.n):
@@ -551,7 +587,7 @@ def _forecast_text(vm) -> str:
     return "likely: " + " · ".join(f"{r.label} {r.probability * 100:.0f}%" for r in vm.forecast[:3])
 
 
-def _recap(vm) -> list[Ln]:
+def _recap(vm, st: Settings, fr: WatchFrames) -> list[Ln]:
     won = vm.state.winner() is vm.seat
     rows = vm.recap
     followed = sum(r.followed for r in rows)
@@ -574,7 +610,8 @@ def _recap(vm) -> list[Ln]:
         vals.append(100.0 if won else 0.0)
         inner += [Ln(), Ln().t(spark(vals), "good").t(
             f"  {vals[0]:.0f}% → {'won' if won else 'lost'}", "dim")]
-    return frame(inner, HERO_W, L("recap", "dim"), "fr")
+    return frame(inner, HERO_W, L("recap", "dim"), "fr", hp=vm.state.hp[vm.seat.value], st=st,
+                 static_t=fr.static_t if vm.state.hp[vm.seat.value] == 1 else None)
 
 
 # -- bottom of the screen ------------------------------------------------------
@@ -638,7 +675,7 @@ def _event_line(text: str, newest: bool) -> Ln:
     return ln
 
 
-def _header(vm) -> Ln:
+def _header(vm, st: Settings, fr: WatchFrames, w: int) -> Ln:
     if vm.bridge_paused is not None:
         mid = Ln().t("  paused · needs you", "warn")
     else:
@@ -646,7 +683,12 @@ def _header(vm) -> Ln:
     left = Ln().t("BUCKSHOTCALC", "acc")
     left.c.extend(mid.c)
     right = f"round {vm.round_number} · load {vm.load_number}"
-    return left.pad(W - len(right)).t(right, "dim")
+    gap = w - len(right) - left.n
+    if fr.static_t is not None and st.d5 and vm.state.hp[vm.seat.value] == 1:
+        # D5: the header line has no rule to corrupt, so the static fills the gap in it
+        noise = anim.static("─" * gap, fr.static_t, 1, st.motion)
+        left.t("".join(" " if c == "─" else c for c in noise), "dim")
+    return left.pad(w - len(right)).t(right, "dim")
 
 
 _FOOTER = (
@@ -655,7 +697,7 @@ _FOOTER = (
 )
 
 
-def _pause_box(vm) -> list[Ln]:
+def _pause_box(vm, st: Settings, fr: WatchFrames) -> list[Ln]:
     """O1: a yellow box that replaces the hero until the pause is resolved."""
     iw = HERO_W - 4
     inner = [
@@ -668,39 +710,82 @@ def _pause_box(vm) -> list[Ln]:
         .ctr(iw),
     ]
     inner += [Ln()] * (10 - len(inner))
-    return frame(inner, HERO_W, L("needs you", "dim"), "warn")
+    hp = vm.state.hp[vm.seat.value]
+    return frame(inner, HERO_W, L("needs you", "dim"), "warn", hp=hp, st=st,
+                 static_t=fr.static_t if hp == 1 else None)
 
 
-def build_lines(vm, st: Settings, fr: WatchFrames) -> list[Ln]:
-    out = [_header(vm)]
-    left = _recap(vm) if vm.state.winner() is not None else _hero(vm, st, fr)
-    out.extend(hcat([(HERO_W, left), (SIDE_W, _right(vm, st, fr))], 2))
+def _fit(rows: list[Ln], h: int) -> list[Ln]:
+    """Pad a block to `h` rows so what is below it never moves (it only grows if it must)."""
+    return rows + [Ln() for _ in range(h - len(rows))]
+
+
+def _footer(w: int) -> list[Ln]:
+    """The key hints on one row, wrapped between hints when `w` is too narrow."""
+    rows, cur = [], ""
+    for hint in _FOOTER.split(" · "):
+        if cur and len(cur) + 3 + len(hint) > w:
+            rows.append(cur)
+            cur = ""
+        cur += (" · " if cur else "") + hint
+    return [L(r, "dim") for r in rows + [cur]]
+
+
+def build_lines(vm, st: Settings, fr: WatchFrames, w: int = W, big: bool = False) -> list[Ln]:
+    """The whole view on a grid `w` wide: side by side at W, stacked below that."""
+    done = vm.state.winner() is not None
+    out = [_header(vm, st, fr, w)]
+    left = _recap(vm, st, fr) if done else _hero(vm, st, fr, big)
+    side = _right(vm, st, fr)
+    if w < W:
+        out.extend(_fit(left, HERO_H + (BIG_EXTRA if big else 0)))
+        out.append(Ln())
+        out.extend(_fit(side, SIDE_H))
+    else:
+        if done:  # centre the recap over the top block plus the empty gun rows below it
+            left = [Ln() for _ in range(max(0, (SIDE_H + 5 - len(left)) // 2))] + left
+        out.extend(_fit(hcat([(HERO_W, left), (SIDE_W, side)], 2), SIDE_H))
     out.append(Ln())
-    if vm.state.winner() is None:  # a finished round has no gun to show
-        out.extend(_shell_rows(vm, st, fr))
+    # a finished round has no gun to show; the rows stay so the footer keeps its place
+    out.extend(_fit([] if done else _shell_rows(vm, st, fr), 4))
     out.append(Ln())
-    events = list(vm.events[-3:])
-    if not events:
-        events = ["waiting for the first event"]
+    events = list(vm.events[-3:]) or ["waiting for the first event"]
     for i, text in enumerate(events):
         newest = i == len(events) - 1
         if newest and fr.event_text is not None:
             text = fr.event_text
         out.append(_event_line(text, newest))
+    out.extend(Ln() for _ in range(3 - len(events)))
     out.append(Ln())
-    out.append(L(_FOOTER, "dim"))
-    out = [ln.pad(W).clip(W) for ln in out]
+    out.extend(_footer(w))
     if vm.bridge_paused is not None:
-        overlay(out, _pause_box(vm), 1, 0)
-    return out
+        overlay(out, _pause_box(vm, st, fr), 1, 0)
+    tint = _tint_role(vm, st, fr)
+    if tint is not None:
+        _tint(out, tint)
+    return [ln.pad(w).clip(w) for ln in out]
+
+
+class _WatchView:
+    """Rich renderable: lays the view out for the width it is given and, when it is also told a
+    height, centres it vertically and draws the win-% numeral at 2x if the whole view still fits."""
+
+    def __init__(self, vm, st: Settings, fr: WatchFrames) -> None:
+        self.vm, self.st, self.fr = vm, st, fr
+
+    def __rich_console__(self, console, options):
+        w = W if options.max_width >= W else NARROW_W
+        h = options.height  # None outside the app: no centring, 1x numeral
+        lines = build_lines(self.vm, self.st, self.fr, w)
+        if h is not None and self.vm.state.winner() is None and self.vm.bridge_paused is None:
+            bigger = build_lines(self.vm, self.st, self.fr, w, big=True)
+            if len(bigger) <= h:
+                lines = bigger
+        if h is not None and len(lines) < h:
+            lines = [Ln() for _ in range((h - len(lines)) // 2)] + lines
+        yield Align(to_text(lines, self.st), "center", width=w)
 
 
 def render_watch(vm, settings: Settings, frames: WatchFrames | None = None) -> RenderableType:
-    """The watch view as a Rich renderable, centred when the terminal is wider than 100."""
-    lines = build_lines(vm, settings, frames or WatchFrames())
-    return Align(to_text(lines, settings), "center", width=W)
-
-
-def render_watch_text(vm, settings: Settings, frames: WatchFrames | None = None) -> str:
-    """Plain characters of the same screen (for text exports and tests)."""
-    return plain_text(build_lines(vm, settings, frames or WatchFrames()))
+    """The watch view as a Rich renderable: 100 wide (centred) or stacked in 80 when narrower."""
+    return _WatchView(vm, settings, frames or WatchFrames())

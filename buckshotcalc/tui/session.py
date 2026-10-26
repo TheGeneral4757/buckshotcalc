@@ -317,7 +317,13 @@ class Session:
             consequence = f"{target} {pre.hp[hurt]}→{post.hp[hurt]}"
         else:
             consequence = "no damage"
-        description = f"{actor} → {target}  {shell.name}  ({consequence})"
+        # Plain English for the history box; "live"/"blank" stay as words
+        # because the watch view colours them by regex.
+        if at_self:
+            victim = "yourself" if pre.turn is Player.PLAYER else "itself"
+        else:
+            victim = "you" if pre.turn.other is Player.PLAYER else "the dealer"
+        description = f"{actor} shot {victim}: {shell.name.lower()} ({consequence})"
         return self._push(post, description)
 
     def record_glass(self, shell: Shell) -> GameState:

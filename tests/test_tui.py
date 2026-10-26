@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 
 from rich.console import Console
 
@@ -18,7 +19,12 @@ from buckshotcalc.engine.state import (
     Player,
 )
 from buckshotcalc.tui import analysis
-from buckshotcalc.tui.panels import DashboardViewModel, SetupFields, render_dashboard
+from buckshotcalc.tui.panels import (
+    DashboardViewModel,
+    SetupFields,
+    plain_action,
+    render_dashboard,
+)
 
 RULES = default_rules()
 
@@ -760,3 +766,82 @@ def test_ctrl_t_with_a_table_already_built_says_so():
 
     build, status = asyncio.run(scenario())
     assert build is None and status == "the reload table is already built"
+
+
+# ---------------------------------------------------------------------------
+# Layout fixes (entry dashboard): height, status line, narrow widths, glyphs
+# ---------------------------------------------------------------------------
+
+
+def _full_vm(**kw) -> DashboardViewModel:
+    state = kw.pop("state", _state(2, 2))
+    return DashboardViewModel(
+        state=state, result=_solver().evaluate(state), solving=False,
+        reload_table_missing=False,
+        item_keys=tuple(
+            (item, analysis.build_item_key_map()[item])
+            for item in sorted(Item, key=lambda it: it.value)
+        ),
+        setup=SetupFields(live=3, blank=3, max_hp=4),
+        log=("dealer shot itself: blank (no damage)", "you used the saw"),
+        prompt="you shot the dealer - live or blank?",
+        **kw,
+    )
+
+
+def test_dashboard_fits_a_50_row_terminal_and_the_question_is_near_the_top():
+    lines = _render_text(_full_vm(), width=200).splitlines()
+    assert len(lines) <= 42
+    asked = next(i for i, ln in enumerate(lines) if "live or blank?" in ln)
+    assert asked < 12, "the question must sit under the banner, not at the bottom"
+
+
+def test_dashboard_does_not_wrap_the_alternatives_or_setup_row_when_narrow():
+    for width in (120, 160):
+        text = _render_text(_full_vm(), width=width)
+        assert any("LIVE" in ln and "BLANK" in ln and "MAX HP" in ln
+                   for ln in text.splitlines()), width
+        # every alternative's % is on the same line as its label
+        for alt in analysis.ranked_alternatives(_full_vm().result, Player.PLAYER):
+            label = plain_action(alt.label)[:12]  # clipped labels keep their start
+            assert any(label in ln and f"{alt.value:.1%}" in ln
+                       for ln in text.splitlines()), (width, alt.label)
+
+
+def test_no_chain_glyph_and_cuffs_use_the_infinity_mark():
+    state = replace(_state(2, 2), cuffed=(1, 1))
+    text = _render_text(_full_vm(state=state))
+    assert "⛓" not in text and "∞ CUFFED" in text
+
+
+def test_adrenaline_labels_use_the_plain_item_names():
+    assert plain_action("ADRENALINE -> MAGNIFYING_GLASS") == "ADRENALINE, TAKE THE MAGNIFIER"
+    assert plain_action("ADRENALINE -> EXPIRED_MEDICINE") == "ADRENALINE, TAKE THE MEDICINE"
+    assert plain_action("ADRENALINE (nothing to take)") == "ADRENALINE, NOTHING TO TAKE"
+    assert plain_action("USE HANDSAW") == "USE THE SAW"
+
+
+def test_low_own_health_recolours_every_border_and_names_it_in_the_banner():
+    from buckshotcalc.tui import theme
+
+    normal = _full_vm(state=_state(2, 2, hp=(3, 3)))
+    low = _full_vm(state=_state(2, 2, hp=(2, 3)))
+    crit = _full_vm(state=_state(2, 2, hp=(1, 3), turn=Player.DEALER))
+    assert "LOW HEALTH" not in _render_text(normal) and "CRITICAL" not in _render_text(normal)
+    assert "LOW HEALTH" in _render_text(low)
+    assert "CRITICAL - 1 HEALTH LEFT" in _render_text(crit)
+
+    def borders(vm):
+        console = Console(width=160, file=open("/dev/null", "w"))
+        return {
+            str(seg.style.color.name)
+            for seg in console.render(render_dashboard(vm, RULES))
+            if seg.style is not None and seg.style.color is not None
+            and seg.text.strip() and set(seg.text.strip()) <= set("╭╮╰╯─│")
+        }
+
+    from rich.color import Color
+    warn = Color.parse(theme.WARNING).name
+    live = Color.parse(theme.LIVE).name
+    assert warn in borders(low) and live not in borders(low)
+    assert borders(crit) == {live}

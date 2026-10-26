@@ -186,9 +186,16 @@ _PLAIN_ACTIONS = {
 
 
 def plain_action(label: str) -> str:
-    """`SHOOT SELF` → `SHOOT YOURSELF`; `USE HANDSAW` → `USE THE SAW`."""
+    """`SHOOT SELF` → `SHOOT YOURSELF`; `USE HANDSAW` → `USE THE SAW`;
+    `ADRENALINE -> MAGNIFYING_GLASS` → `ADRENALINE, TAKE THE MAGNIFIER`."""
     if label in _PLAIN_ACTIONS:
         return _PLAIN_ACTIONS[label]
+    if label.startswith("ADRENALINE -> "):
+        taken = label[len("ADRENALINE -> "):].lower()
+        plain = analysis.ITEM_DISPLAY_NAMES.get(taken, taken.replace("_", " "))
+        return f"ADRENALINE, TAKE THE {plain.upper()}"
+    if label == "ADRENALINE (nothing to take)":
+        return "ADRENALINE, NOTHING TO TAKE"
     if label.startswith("USE "):
         rest = label[4:].lower()
         for config_name, plain in analysis.ITEM_DISPLAY_NAMES.items():
@@ -228,6 +235,31 @@ def item_is_pointless(state: GameState, rules: Rules, item: Item, player: Player
     if item is Item.ADRENALINE:
         return not any(n for _i, n in state.items_of(player.other).held())
     return False
+
+
+#: Operator decision: the operator's own HP colours every border, whoever is
+#: moving. These mirror the watch view's thresholds (watch.py `hp <= 2`,
+#: `hp == 1`); they are display thresholds, not game rules, so not rules.toml.
+_LOW_HP = 2
+_CRITICAL_HP = 1
+
+
+def _my_hp(vm: DashboardViewModel) -> int:
+    return vm.state.hp[vm.seat.value]
+
+
+def _border(vm: DashboardViewModel, accent: bool = False) -> str:
+    """Border colour for every panel: danger colours win over the accent.
+
+    Colour is never the only signal: the banner title also says LOW HEALTH /
+    CRITICAL, and the moving seat's title says MOVING.
+    """
+    hp = _my_hp(vm)
+    if hp <= _CRITICAL_HP:
+        return theme.LIVE
+    if hp <= _LOW_HP:
+        return theme.WARNING
+    return theme.RECOMMENDED if accent else theme.BORDER
 
 
 # ---------------------------------------------------------------------------
@@ -303,6 +335,13 @@ def _why_line(vm: DashboardViewModel) -> Text:
     )
 
 
+def _health_tag(vm: DashboardViewModel) -> str:
+    hp = _my_hp(vm)
+    if hp <= _CRITICAL_HP:
+        return f" · CRITICAL - {hp} HEALTH LEFT"
+    return " · LOW HEALTH" if hp <= _LOW_HP else ""
+
+
 def _banner(vm: DashboardViewModel) -> Panel:
     number, caption = _headline_number(vm)
     rows = big_number(number)
@@ -342,9 +381,9 @@ def _banner(vm: DashboardViewModel) -> Panel:
         body.append(note)
     return Panel(
         Group(*body),
-        title=f"ROUND {vm.round_number}",
+        title=f"ROUND {vm.round_number}" + _health_tag(vm),
         title_align="left",
-        border_style=theme.BORDER,
+        border_style=_border(vm),
         box=box.ROUNDED,
     )
 
@@ -375,8 +414,8 @@ def _notices(vm: DashboardViewModel) -> list[Text]:
     elif vm.reload_table_missing:
         out.append(
             Text(
-                "⚠ the reload table has not been built, so no number can be shown "
-                "for positions that reach a reload.",
+                "⚠ the reload table has not been built for this rules and engine version, so no "
+                "number can be shown for positions that reach a reload.",
                 style=theme.WARNING,
             )
         )
@@ -411,47 +450,80 @@ def _seat_panel(vm: DashboardViewModel, player: Player, rules: Rules) -> Panel:
     is_you = player is vm.seat
     moving = state.turn is player
     title = "YOU" if is_you else "DEALER"
-    lines: list[Text] = []
+    # A label/value grid rather than one run-on Text: a long value wraps under
+    # itself (hanging indent) instead of under the label.
+    fields = Table.grid(padding=(0, 1))
+    fields.add_column(no_wrap=True)
+    fields.add_column()
 
     hp = Text()
-    hp.append("HEALTH   ", style="dim")
     hp.append(_hp_pips(state.hp[player.value], state.max_hp), style=theme.LIVE)
     hp.append(f"   {state.hp[player.value]}/{state.max_hp}")
-    lines.append(hp)
+    fields.add_row(Text("HEALTH", style="dim"), hp)
 
-    flags = Text("STATUS   ", style="dim")
     parts: list[tuple[str, str]] = []
     if state.cuffed[player.value]:
         spent = state.cuffed[player.value] == CUFF_SPENT
         note = "breaks free next turn" if spent else "skips a turn"
-        parts.append((f"⛓ {theme.CUFFED_FLAG} — {note}", theme.WARNING))
+        # ∞, not ⛓: the operator's font has no chain glyph and the fallback
+        # overdraws the next cell.
+        parts.append((f"∞ {theme.CUFFED_FLAG} — {note}", theme.WARNING))
     if moving and state.sawed:
         parts.append((f"▰ {theme.SAWED_FLAG} — the next hit is doubled", theme.LIVE))
     if not parts:
-        flags.append("nothing")
-    else:
-        for i, (word, style) in enumerate(parts):
-            if i:
-                flags.append("   ")
-            flags.append(word, style=style)
-    lines.append(flags)
+        fields.add_row(Text("STATUS", style="dim"), Text("nothing"))
+    for i, (word, style) in enumerate(parts):
+        fields.add_row(Text("STATUS" if i == 0 else "", style="dim"), Text(word, style=style))
 
     if not is_you and state.dealer_knows:
         known = ", ".join(str(i + 1) for i in sorted(state.dealer_knows))
-        lines.append(
-            Text(f"KNOWS    shells {known} — it has seen these", style=theme.WARNING)
+        fields.add_row(
+            Text("KNOWS", style="dim"),
+            Text(f"shells {known} — it has seen these", style=theme.WARNING),
         )
 
-    if moving:
-        lines.append(Text("▶ moving now", style=f"bold {theme.RECOMMENDED}"))
-
     return Panel(
-        Group(*lines),
+        fields,
         title=title + ("   ◀ MOVING" if moving else ""),
         title_align="left",
-        border_style=theme.RECOMMENDED if moving else theme.BORDER,
+        border_style=_border(vm, moving),
         box=box.ROUNDED,
     )
+
+
+class _ShellCards:
+    """The shell cards, six cells each, wrapped onto further rows when the
+    panel is too narrow for all of them (eight shells need 48 columns)."""
+
+    def __init__(self, slots) -> None:
+        self._slots = slots
+
+    def __rich_console__(self, console, options):
+        per_row = max(1, options.max_width // 6)
+        for start in range(0, len(self._slots), per_row):
+            chunk = self._slots[start:start + per_row]
+            cards = Table.grid(padding=(0, 0))
+            for _ in chunk:
+                cards.add_column(justify="center")
+            top, ids, bars, labels, bottom = [], [], [], [], []
+            for i, slot in enumerate(chunk, start):
+                marker = "▸" if i == 0 else " "
+                if slot.resolved is Shell.LIVE:
+                    label, style = "LIVE", theme.LIVE
+                elif slot.resolved is Shell.BLANK:
+                    label, style = "BLNK", theme.BLANK
+                else:
+                    label, style = f"{slot.p_live * 100:.0f}%", "default"
+                top.append(Text("┌────┐", style="dim"))
+                ids.append(Text(f"│{marker}{i + 1:<3}│", style="dim"))
+                bars.append(Text("│", style="dim") + Text(_bar(slot.p_live, 4), style=style)
+                            + Text("│", style="dim"))
+                labels.append(Text("│", style="dim") + Text(f"{label:^4}", style=style)
+                              + Text("│", style="dim"))
+                bottom.append(Text("└────┘", style="dim"))
+            for row in (top, ids, bars, labels, bottom):
+                cards.add_row(*row)
+            yield cards
 
 
 def _gun_panel(vm: DashboardViewModel) -> Panel:
@@ -467,48 +539,25 @@ def _gun_panel(vm: DashboardViewModel) -> Panel:
 
     header = Text()
     header.append(f"{summary.total_live} LIVE", style=theme.LIVE)
-    header.append("  ·  ")
+    header.append(" · ")
     header.append(f"{summary.total_blank} BLANK", style=theme.BLANK)
-    header.append(f"  ·  {len(state.chamber.slots)} still in the gun", style="dim")
+    header.append(f" · {len(state.chamber.slots)} in the gun", style="dim")
 
     if not slots:
         return Panel(
             Group(header, Text("")),
             title="THE GUN",
             title_align="left",
-            border_style=theme.BORDER,
+            border_style=_border(vm),
             box=box.ROUNDED,
         )
 
-    cards = Table.grid(padding=(0, 0))
-    for _ in slots:
-        cards.add_column(justify="center")
-
-    top, ids, bars, labels, bottom = [], [], [], [], []
-    for i, slot in enumerate(slots):
-        marker = "▸" if i == 0 else " "
-        if slot.resolved is Shell.LIVE:
-            label, style = "LIVE", theme.LIVE
-        elif slot.resolved is Shell.BLANK:
-            label, style = "BLNK", theme.BLANK
-        else:
-            label, style = f"{slot.p_live * 100:.0f}%", "default"
-        top.append(Text("┌────┐", style="dim"))
-        ids.append(Text(f"│{marker}{i + 1:<3}│", style="dim"))
-        bars.append(Text("│", style="dim") + Text(_bar(slot.p_live, 4), style=style)
-                    + Text("│", style="dim"))
-        labels.append(Text("│", style="dim") + Text(f"{label:^4}", style=style)
-                      + Text("│", style="dim"))
-        bottom.append(Text("└────┘", style="dim"))
-    for row in (top, ids, bars, labels, bottom):
-        cards.add_row(*row)
-
     chambered = Text("▸ shell 1 is in the gun now", style="dim")
     return Panel(
-        Group(header, Text(""), cards, Text(""), chambered),
+        Group(header, Text(""), _ShellCards(slots), Text(""), chambered),
         title="THE GUN",
         title_align="left",
-        border_style=theme.BORDER,
+        border_style=_border(vm),
         box=box.ROUNDED,
     )
 
@@ -567,7 +616,7 @@ def _items_panel(vm: DashboardViewModel, rules: Rules) -> Panel:
         Group(grid, Text(""), legend, note),
         title="ITEMS",
         title_align="left",
-        border_style=theme.BORDER,
+        border_style=_border(vm),
         box=box.ROUNDED,
     )
 
@@ -583,30 +632,30 @@ def _setup_panel(vm: DashboardViewModel) -> Panel:
     if setup is None:
         setup = SetupFields(live=0, blank=0, max_hp=vm.state.max_hp)
 
-    row = Text()
+    # no_wrap + ellipsis: a wrapped "MAX HP" / "4" is worse than a clipped tail.
+    row = Text(no_wrap=True, overflow="ellipsis")
     for i, (name, value) in enumerate(zip(SetupFields.FIELDS, setup.values(), strict=True)):
         on = focused and setup.focus == i
-        row.append("   ")
+        row.append("  " if i else "")
         row.append(f"{name} ", style=f"bold {theme.RECOMMENDED}" if on else "dim")
-        row.append("◂ " if on else "  ", style=theme.RECOMMENDED)
+        row.append("◂" if on else " ", style=theme.RECOMMENDED)
         row.append(str(value), style="bold" if on else "default")
-        row.append(" ▸" if on else "  ", style=theme.RECOMMENDED)
+        row.append("▸" if on else " ", style=theme.RECOMMENDED)
 
     hint = Text()
     if focused:
-        hint.append("←→ change   tab next field   enter load the round   esc leave",
-                    style=theme.RECOMMENDED)
+        hint.append("←→ change · tab next · enter load · esc leave", style=theme.RECOMMENDED)
     else:
         hint.append("tab", style=theme.RECOMMENDED)
-        hint.append(" to edit these, ")
+        hint.append(" edits these · ")
         hint.append("enter", style=theme.RECOMMENDED)
-        hint.append(" to load a fresh round with them", style="default")
+        hint.append(" loads a fresh round", style="default")
 
     return Panel(
         Group(row, Text(""), hint),
         title="NEW ROUND" + ("   ◀ EDITING" if focused else ""),
         title_align="left",
-        border_style=theme.RECOMMENDED if focused else theme.BORDER,
+        border_style=_border(vm, focused),
         box=box.ROUNDED,
     )
 
@@ -616,8 +665,45 @@ def _setup_panel(vm: DashboardViewModel) -> Panel:
 # ---------------------------------------------------------------------------
 
 
+class _AlternativeRows:
+    """The ranked alternatives, sized to the width they are given.
+
+    Rich renderables do not know their width up front, so this reads
+    `options.max_width`: the label column is as wide as the longest label (so
+    the % column always lines up) but is truncated before it could push the %
+    out, and the bar is dropped rather than wrapped when it does not fit.
+    """
+
+    def __init__(self, alternatives: tuple[analysis.RankedAlternative, ...]) -> None:
+        self._alts = alternatives
+
+    def __rich_console__(self, console, options):
+        labels = [
+            plain_action(a.label) + (f" {theme.WASTED_MARK} wastes it" if a.wasted else "")
+            for a in self._alts
+        ]
+        width = options.max_width
+        value_w = 6  # "100.0%"
+        label_w = min(max(len(x) for x in labels), max(width - 2 - 2 - value_w, 4))
+        bar_w = min(18, width - 2 - label_w - 2 - value_w - 2)
+        if bar_w < 4:
+            bar_w = 0
+        for alt, label in zip(self._alts, labels, strict=True):
+            style = theme.RECOMMENDED if alt.is_best else theme.ALTERNATIVE
+            line = Text(no_wrap=True, overflow="ellipsis")
+            line.append("▶ " if alt.is_best else "  ",
+                        style=f"bold {theme.RECOMMENDED}" if alt.is_best else "dim")
+            name = Text(label, style=style)
+            name.truncate(label_w, overflow="ellipsis", pad=True)
+            line.append_text(name)
+            line.append(f"  {alt.value * 100:5.1f}%")
+            if bar_w:
+                line.append("  " + _bar(alt.value, bar_w), style=style)
+            yield line
+
+
 def _alternatives_panel(vm: DashboardViewModel) -> Panel:
-    rows: list[Text] = []
+    rows: list[RenderableType] = []
     alternatives = (
         analysis.ranked_alternatives(vm.result, vm.seat)
         if vm.result is not None and not _withheld(vm)
@@ -625,18 +711,8 @@ def _alternatives_panel(vm: DashboardViewModel) -> Panel:
     )
     if not alternatives:
         rows.append(Text("nothing to choose here yet", style="dim"))
-    for alt in alternatives:
-        line = Text()
-        line.append("▶ " if alt.is_best else "  ",
-                    style=f"bold {theme.RECOMMENDED}" if alt.is_best else "dim")
-        label = plain_action(alt.label)
-        if alt.wasted:
-            label += f" {theme.WASTED_MARK} wastes it"
-        line.append(f"{label:<30}", style=theme.RECOMMENDED if alt.is_best else theme.ALTERNATIVE)
-        line.append(f"{alt.value * 100:5.1f}%  ")
-        line.append(_bar(alt.value, 18),
-                    style=theme.RECOMMENDED if alt.is_best else theme.ALTERNATIVE)
-        rows.append(line)
+    else:
+        rows.append(_AlternativeRows(alternatives))
     if vm.result is not None:
         # The `[a]` analysis board's search diagnostics (SPEC.md §8), folded
         # into the panel they qualify rather than hidden behind a toggle —
@@ -653,7 +729,7 @@ def _alternatives_panel(vm: DashboardViewModel) -> Panel:
         Group(*rows),
         title="WHAT ELSE YOU COULD DO",
         title_align="left",
-        border_style=theme.BORDER,
+        border_style=_border(vm),
         box=box.ROUNDED,
     )
 
@@ -674,22 +750,19 @@ def _log_panel(vm: DashboardViewModel) -> Panel:
         Group(*rows),
         title="WHAT HAS HAPPENED",
         title_align="left",
-        border_style=theme.BORDER,
+        border_style=_border(vm),
         box=box.ROUNDED,
     )
 
 
 #: The key legend, as a grid of (heading, key, meaning) rows. On screen at all
 #: times, in columns — the old run-on footer line was the thing the operator
-#: could not read at a glance.
+#: could not read at a glance. The item gestures (key / SHIFT+key / space / -)
+#: and each item's own key are printed by the ITEMS panel, so not repeated here.
 _KEY_ROWS: tuple[tuple[str, str, str], ...] = (
     ("SHOTS", "↑", "the shot was at yourself…"),
     ("", "↓", "the shot was at the other one…"),
     ("", "then ← →", "…and it was a blank / a live shell"),
-    ("ITEMS", "key", "you have one"),
-    ("", "SHIFT+key", "the dealer has one"),
-    ("", "space then key", "it was used"),
-    ("", "- then key", "take one away"),
     ("ROUND", "tab", "edit the new-round numbers"),
     ("", "enter", "start that round"),
     ("", "ctrl+l", "the gun was reloaded mid-round"),
@@ -714,24 +787,11 @@ def _keys_panel(vm: DashboardViewModel) -> Panel:
         if heading:
             grid.add_row(Text(""), Text(heading, style="dim"))
         grid.add_row(Text(key, style=theme.RECOMMENDED), Text(meaning))
-    items = Table.grid(padding=(0, 2))
-    for _ in range(2):
-        items.add_column(justify="right", no_wrap=True)
-        items.add_column(justify="left", no_wrap=True)
-    half = (len(vm.item_keys) + 1) // 2
-    for left, right in zip(vm.item_keys[:half], vm.item_keys[half:], strict=False):
-        items.add_row(
-            Text(left[1], style=theme.RECOMMENDED),
-            Text(item_display_name(left[0])),
-            Text(right[1], style=theme.RECOMMENDED),
-            Text(item_display_name(right[0])),
-        )
-
     return Panel(
-        Group(grid, Text("\nitem keys", style="dim"), items),
+        grid,
         title="KEYS",
         title_align="left",
-        border_style=theme.BORDER,
+        border_style=_border(vm),
         box=box.ROUNDED,
     )
 
@@ -762,6 +822,27 @@ def _status_line(vm: DashboardViewModel) -> Text:
 # ---------------------------------------------------------------------------
 
 
+#: Below this width three columns truncate item names ("cigare…"), so they stack.
+_STACK_BELOW = 118
+
+
+class _Columns:
+    """Three columns at ratio 34/30/36, or one stack when the terminal is narrow."""
+
+    def __init__(self, *columns: RenderableType) -> None:
+        self._columns = columns
+
+    def __rich_console__(self, console, options):
+        if options.max_width < _STACK_BELOW:
+            yield Group(*self._columns)
+            return
+        grid = Table.grid(padding=(0, 1), expand=True)
+        for ratio in (34, 30, 36):
+            grid.add_column(ratio=ratio)
+        grid.add_row(*self._columns)
+        yield grid
+
+
 def render_dashboard(vm: DashboardViewModel, rules: Rules) -> Group:
     """The banner over three columns (see the module docstring)."""
     left = Group(
@@ -772,13 +853,11 @@ def render_dashboard(vm: DashboardViewModel, rules: Rules) -> Group:
     middle = Group(_items_panel(vm, rules), _setup_panel(vm))
     right = Group(_alternatives_panel(vm), _log_panel(vm), _keys_panel(vm))
 
-    body = Table.grid(padding=(0, 1), expand=True)
-    body.add_column(ratio=34)
-    body.add_column(ratio=30)
-    body.add_column(ratio=36)
-    body.add_row(left, middle, right)
+    body = _Columns(left, middle, right)
 
-    return Group(_banner(vm), body, _status_line(vm))
+    # The question sits right under the banner, never last: on a short terminal
+    # the bottom is what gets cropped, and this line is the one that must not be.
+    return Group(_banner(vm), _status_line(vm), body)
 
 
 def render_watch(vm: DashboardViewModel, settings, frames=None):

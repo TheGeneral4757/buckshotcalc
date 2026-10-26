@@ -28,7 +28,7 @@ ROWS: tuple[tuple[str, str, tuple], ...] = (
     ("pulse", "best move pulse", (True, False)),
     ("reveal_scale", "reveal timing", S.REVEAL_SCALES),
 )
-_W = 54
+_W = 58
 
 
 def step(s: S.Settings, field: str, d: int) -> S.Settings:
@@ -62,7 +62,7 @@ def settings_lines(s: S.Settings, cursor: int) -> list[Ln]:
 class SettingsScreen(ModalScreen[None]):
     DEFAULT_CSS = """
     SettingsScreen { align: center middle; background: transparent; }
-    #settings-box { width: 54; height: auto; background: transparent; }
+    #settings-box { width: 58; height: auto; background: transparent; }
     """
 
     def __init__(self, current: S.Settings, on_change, on_close) -> None:

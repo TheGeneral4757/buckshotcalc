@@ -18,7 +18,7 @@ from buckshotcalc.engine.state import (
     Player,
     Shell,
 )
-from buckshotcalc.tui import analysis, settings, theme, watch
+from buckshotcalc.tui import analysis, anim, settings, theme, watch
 from buckshotcalc.tui.panels import DashboardViewModel, render_watch
 from buckshotcalc.tui.watchdriver import WatchDriver
 from tests.test_tui import _reload_table, _solver, _state
@@ -434,3 +434,161 @@ def test_taken_action_maps_only_the_players_own_moves():
     assert _taken_action({"ev": "item", "actor": "player", "item": "magnifying glass"}) == Action(
         ActionKind.USE, Item.MAGNIFYING_GLASS)
     assert _taken_action({"ev": "item", "actor": "player", "item": "beer", "stolen": True}) is None
+
+
+# -- layout: settings box, narrow stack, fixed rows, 2x number, plan, recap, low health ----------
+
+
+def _plain(vm, fr, st=None, **kw) -> list[str]:
+    return [
+        "".join(ch for ch, _ in ln.c)
+        for ln in watch.build_lines(vm, st or settings.Settings(), fr, **kw)
+    ]
+
+
+def test_settings_box_fits_its_help_line():
+    from buckshotcalc.tui.settings_screen import _W, SettingsScreen, settings_lines
+
+    lines = settings_lines(settings.Settings(), 0)
+    text = ["".join(ch for ch, _ in ln.c) for ln in lines]
+    assert any("esc save and close" in t for t in text)
+    assert {ln.n for ln in lines} == {_W}
+    assert f"width: {_W};" in SettingsScreen.DEFAULT_CSS
+
+
+def test_narrow_stack_at_80_columns_loses_nothing():
+    for name, (vm, fr) in _states().items():
+        wide = "\n".join(_plain(vm, fr))
+        out = _mono(vm, fr)  # at 140 columns: side by side
+        console = Console(width=80, no_color=True, force_terminal=False, record=True,
+                          file=io.StringIO())
+        console.print(render_watch(vm, settings.Settings(), fr))
+        narrow = console.export_text()
+        lines = _plain(vm, fr, w=watch.NARROW_W)
+        assert {len(x) for x in lines} == {watch.NARROW_W}, name
+        # every word of the wide layout is still on screen
+        for tok in set(wide.split()) - set("│┌┐└┘─┄╌╎·"):
+            if tok.strip("─┄╌╎┌┐└┘│·"):
+                assert tok in narrow or tok in out and name == "paused", (name, tok)
+        assert "ctrl+q quit" in narrow and "ctrl+o settings" in narrow
+
+
+def test_narrow_layout_stacks_the_side_column_under_the_hero():
+    vm, fr = _states()["player"]
+    rows = _plain(vm, fr, w=watch.NARROW_W)
+    hero_end = next(i for i, r in enumerate(rows) if r.startswith("└"))
+    assert hero_end < next(i for i, r in enumerate(rows) if r.startswith("other moves"))
+    assert all(len(r) <= 80 for r in rows)
+
+
+def test_rows_below_the_top_block_never_move():
+    where = {}
+    for name, (vm, fr) in _states().items():
+        rows = _plain(vm, fr)
+        where[name] = (len(rows), next(i for i, r in enumerate(rows) if "ctrl+q" in r))
+        if name != "recap":
+            where[name] += (next(i for i, r in enumerate(rows) if "in the gun" in r),)
+    assert len({v[:2] for v in where.values()}) == 1, where
+    gun = {v[2] for k, v in where.items() if k != "recap"}
+    assert len(gun) == 1, where
+
+
+def test_a_wrapped_rack_is_never_cropped():
+    many = (ItemCounts.of(handsaw=1, beer=2, magnifying_glass=1, cigarettes=2, handcuffs=1,
+                          adrenaline=1, inverter=1),) * 2
+    vm = _vm(_state(2, 2, items=many))
+    rows = _plain(vm, watch.WatchFrames())
+    assert sum("⇅ invert" in r for r in rows) == 2  # the last token of each rack
+    assert "ctrl+q quit" in rows[-1]
+
+
+def test_plan_has_no_dangling_ellipsis_row():
+    N = analysis.PlanNode
+    cut = N("", 1.0, "USE CIGARETTES", None, (
+        N("", 1.0, "SHOOT OPPONENT", None, (
+            N("live", 0.5, None, "..."),
+            N("blank", 0.5, "SHOOT OPPONENT", None, (N("", 1.0, None, "you win"),)),
+        )),
+    ))
+    text = "\n".join("".join(ch for ch, _ in ln.c) for ln in watch.plan_lines(cut))
+    assert "..." not in text.split("blank")[0] and "live" not in text
+    assert "then   " not in text
+
+
+def test_recap_card_replaces_other_moves_and_this_round():
+    rows = _plain(*_states()["recap"])
+    text = "\n".join(rows)
+    assert "other moves" not in text and "nothing to choose" not in text
+    assert "this round" not in text and "recap" in text
+    assert "you ♥" in text  # the racks stay
+
+
+def test_big_number_only_when_the_terminal_has_room():
+    vm, fr = _states()["player"]
+
+    def shown(width, height):
+        console = Console(width=width, height=height, no_color=True, force_terminal=False,
+                          record=True, file=io.StringIO())
+        console.print(render_watch(vm, settings.Settings(), fr), height=height)
+        return console.export_text()
+
+    roomy, tight = shown(200, 50).splitlines(), shown(200, 30).splitlines()
+    digits = lambda rows: sum("██████" in r for r in rows[:22])  # noqa: E731
+    assert digits(roomy) >= 4 and digits(tight) == 0
+    top = next(i for i, r in enumerate(roomy) if "BUCKSHOTCALC" in r)
+    assert top == (50 - len(_plain(vm, fr, big=True))) // 2  # centred
+    assert next(i for i, r in enumerate(tight) if "BUCKSHOTCALC" in r) == 0  # no spare rows
+
+
+def test_widest_number_fits_at_2x():
+    rows = [(r, "fg") for r in anim.big("100.0%")]
+    assert max(len(r) for r, _ in watch._double(rows, 54)) <= 54
+    assert len(watch._double(rows, 54)) == 10
+    assert watch._double(rows, 40) == rows  # too wide: stays 1x
+
+
+def _low(hp, **kw):
+    st = settings.Settings(pulse=False, **kw)
+    s = _state(2, 1, hp=(hp, 3), turn=Player.DEALER, items=_items())
+    vm = _vm(s)
+    fr = watch.WatchFrames(static_t=0.001)
+    return vm, st, fr, watch.build_lines(vm, st, fr)
+
+
+def _roles(lines, row):
+    return {r for _, r in lines[row].c if r != "sp"}
+
+
+def test_low_health_looks_show_on_the_dealers_turn_and_outside_the_hero():
+    vm, st, fr, lines = _low(1)
+    text = ["".join(c for c, _ in ln.c) for ln in lines]
+    assert "CRITICAL - dealer's turn" in "\n".join(text)  # D4, in words
+    heading = next(i for i, t in enumerate(text) if "dealer's turn" in t[60:])
+    assert "bad" in {r for c, r in lines[heading].c[60:] if c != " "}  # D1: the side heading
+    assert "bad" in _roles(lines, 0) and _roles(lines, 0) - {"bad", "acc"} == set()  # header
+    assert {r for _, r in lines[-1].c if r != "sp"} == {"bad"}  # footer
+    border = [t[0] for t in text[2:12]] + [t[watch.HERO_W - 1] for t in text[2:12]] + list(text[12])
+    assert any(c in "╎╌┄· " for c in border)  # D2: the dealer's frame is cracked too
+    assert any(c in "▚▞░▒" for c in text[0])  # D5 static reaches the header
+    # warn at 2 HP, plain at 3 and above
+    assert "warn" in _roles(_low(2)[3], -1)
+    assert {r for _, r in _low(3)[3][-1].c if r != "sp"} == {"dim"}
+
+
+def test_low_health_looks_follow_their_toggles_and_the_heartbeat():
+    off = _low(1, d1=False, d2=False, d4=False, d5=False)[3]
+    text = ["".join(c for c, _ in ln.c) for ln in off]
+    assert {r for _, r in off[-1].c if r != "sp"} == {"dim"}
+    assert "CRITICAL" not in "\n".join(text) and not any(c in "▚▞░▒" for c in text[0])
+    vm, st, _, _ = _low(1)
+    dark = watch.build_lines(vm, st, watch.WatchFrames(beat_bright=False))
+    assert {r for _, r in dark[-1].c if r != "sp"} == {"dim"}  # the beat's dark half
+
+
+def test_low_health_reaches_the_recap_card_and_the_pause_box():
+    st = settings.Settings(pulse=False)
+    for vm in (_vm(_state(2, 2, hp=(0, 1)), recap=_recap_rows()),
+               _vm(_state(2, 2, hp=(1, 3), items=_items()), bridge_paused="x")):
+        lines = watch.build_lines(vm, st, watch.WatchFrames())
+        card = ["".join(c for c, _ in ln.c)[:watch.HERO_W] for ln in lines[1:16]]
+        assert any(c in "╎╌┄" for row in card for c in row)  # cracked
