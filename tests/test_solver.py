@@ -546,6 +546,7 @@ def test_disk_cache_round_trips(tmp_path, monkeypatch):
 
     cache_files = list((cache_home / "buckshotcalc").glob("*.json"))
     assert len(cache_files) == 1
+    assert list((cache_home / "buckshotcalc").glob("*.tmp")) == []  # write was renamed into place
 
     # Overwrite the cached table with a distinctive sentinel value so a
     # second Solver can only produce it by READING the cache, never by
@@ -592,6 +593,36 @@ def test_disk_cache_fingerprint_mismatch_ignored(tmp_path, monkeypatch):
     # the sentinel value must NOT appear, and the recomputed table must
     # match a fresh from-scratch computation exactly (determinism).
     assert s2._reload_table == fresh_table
+
+
+def test_disk_cache_from_other_engine_code_is_stale(tmp_path, monkeypatch):
+    """A table built by different engine code is never loaded: the operator must rebuild."""
+    from buckshotcalc.engine import solver as solver_mod
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    solver_rules = dataclasses.replace(RULES.solver, reload_table_cache=True)
+    rules = dataclasses.replace(RULES, solver=solver_rules)
+    solver_mod._write_cache(rules, GameMode.BASE, {(1, 1, 3): 0.5})
+    assert Solver(rules, GameMode.BASE).has_cached_reload_table()
+
+    monkeypatch.setattr(solver_mod, "_engine_fingerprint", lambda: "other-engine")
+    assert not Solver(rules, GameMode.BASE).has_cached_reload_table()
+
+
+def test_engine_fingerprint_ignores_docstrings_and_comments(tmp_path, monkeypatch):
+    from buckshotcalc.engine import solver as solver_mod
+
+    def fp(src: str) -> str:
+        (tmp_path / "state.py").write_text(src)
+        monkeypatch.setattr(solver_mod, "_ENGINE_MODULES", ("state",))
+        monkeypatch.setattr(solver_mod, "__file__", str(tmp_path / "solver.py"))
+        solver_mod._engine_fingerprint.cache_clear()
+        return solver_mod._engine_fingerprint()
+
+    base = fp("def f():\n    return 1\n")
+    assert fp('def f():\n    """doc"""\n    # note\n    return 1\n') == base
+    assert fp("def f():\n    return 2\n") != base
+    solver_mod._engine_fingerprint.cache_clear()
 
 
 def test_disk_cache_corrupt_file_degrades_to_recompute(tmp_path, monkeypatch):
@@ -1071,6 +1102,41 @@ def test_warm_start_table_is_cached_separately_by_samples(tmp_path, monkeypatch)
     Solver(rules, GameMode.BASE)._ensure_reload_table()
     names = sorted(f.name for f in (tmp_path / "xdg" / "buckshotcalc").glob("*.json"))
     assert sorted(n.endswith("+samples2.json") for n in names) == [False, True]
+
+
+def test_stale_engine_table_seeds_the_rebuild(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    rules_dir = tmp_path / "rules"
+    rules_dir.mkdir()
+    rules = _custom_rules(
+        rules_dir,
+        {**SMALL_OVERRIDES, "solver.reload_table_cache": True,
+         "solver.reload_item_draw_samples": 8, "solver.reload_warm_start_samples": 0,
+         "solver.reload_max_iterations": 64},
+    )  # fmt: skip
+    from buckshotcalc.engine import solver as solver_mod
+
+    sweeps: list[int] = []
+
+    def build():
+        solver = Solver(rules, GameMode.BASE)
+        solver._compute_reload_table(
+            lambda p: sweeps.append(p.sweep) if p.phase == "sweep" else None
+        )
+
+    build()
+    first = max(sweeps)
+    cache = tmp_path / "xdg" / "buckshotcalc"
+    (path,) = cache.glob("*.json")
+    truth = solver_mod._read_cache(rules, GameMode.BASE)
+    path.rename(path.with_name(path.name.replace("_e", "_eold", 1)))  # an older engine's file
+    assert solver_mod._read_cache(rules, GameMode.BASE) is None
+    assert solver_mod._read_stale_cache(rules, GameMode.BASE) == truth
+
+    sweeps.clear()
+    build()
+    assert max(sweeps) < first
+    assert not list(cache.glob("*+samples*.json"))
 
 
 def test_odd_total_extra_shell_is_blank_by_default():

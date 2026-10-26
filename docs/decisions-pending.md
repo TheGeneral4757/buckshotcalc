@@ -495,6 +495,14 @@ with a 1e-3 tolerance the plain run is already close to done when it does.
 Full-scale numbers are for the operator's run. Toggling either key changes the
 `rules.toml` bytes, hence the fingerprint and so the item-draw seed.
 
+f (2026-10-26): after an engine-only edit, the build seeds from the newest cached
+table of the same mode and rules fingerprint (an older engine's file) before
+falling back to the 4-sample warm start. Same rules means the same item-draw
+sample, so the old table sits close to the new fixed point. It only seeds: the
+stop test is still the true residual. A `rules.toml` edit re-rolls the draw and
+finds no stale file. Unmeasured at full scale; the test shows fewer sweeps from
+a converged stale table at small scale.
+
 The operator also asked for the build's ETA output to be a tidy scrolling
 log: aligned columns, one row per sweep, timestamps and a wall-clock ETA.
 That makes it a cleaner CLI, not a TUI.

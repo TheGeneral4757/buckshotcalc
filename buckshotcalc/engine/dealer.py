@@ -32,7 +32,6 @@ from buckshotcalc.engine.actions import (
     _end_turn,
     _retain_turn,
     apply,
-    item_cap_reached,
     legal_actions,
 )
 from buckshotcalc.engine.rules import Rules
@@ -634,13 +633,3 @@ def dealer_step(
 
     view = dealer_view(state, rules)
     return _merge(_evaluate_from(state, view, rules, 0, 1.0, None, stale_self))
-
-
-def dealer_item_cap_reached(state: GameState, rules: Rules) -> bool:
-    """Whether the Dealer's turn has hit `rules.solver.max_items_per_turn` (SPEC.md §7.5).
-
-    `dealer_step` already respects the cap (via `legal_actions`, the same
-    gate the player is held to); this is exposed only so M4/the TUI can
-    render the "search cap reached" warning SPEC.md §7.5 and §8 require.
-    """
-    return item_cap_reached(state, rules)

@@ -39,7 +39,9 @@ recursing further within the same load.
 
 from __future__ import annotations
 
+import ast
 import dataclasses
+import hashlib
 import json
 import multiprocessing as mp
 import os
@@ -48,6 +50,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 
 from buckshotcalc.engine import memo_key
@@ -227,8 +230,32 @@ def _cache_dir() -> Path:
     return base / "buckshotcalc"
 
 
+#: Engine modules whose code decides the table's values. A change to any of them (other than
+#: comments, docstrings or formatting) gives a new `_engine_fingerprint`, so the cached
+#: table misses and `has_cached_reload_table()` reports it must be rebuilt.
+_ENGINE_MODULES = ("state", "rules", "actions", "dealer", "memo_key", "solver")
+
+
+@cache
+def _engine_fingerprint() -> str:
+    """sha256 over the engine's code, ignoring comments, docstrings and layout."""
+    h = hashlib.sha256()
+    for name in _ENGINE_MODULES:
+        tree = ast.parse((Path(__file__).parent / f"{name}.py").read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            body = getattr(node, "body", None)
+            if (
+                isinstance(body, list) and body and isinstance(body[0], ast.Expr)
+                and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str)
+            ):
+                node.body = body[1:] or [ast.Pass()]
+        h.update(ast.dump(tree).encode())
+    return h.hexdigest()
+
+
 def _cache_path(rules: Rules, mode: GameMode) -> Path:
-    return _cache_dir() / f"reload_{mode.name.lower()}_{rules.fingerprint}.json"
+    engine = _engine_fingerprint()[:16]
+    return _cache_dir() / f"reload_{mode.name.lower()}_e{engine}_{rules.fingerprint}.json"
 
 
 def _read_cache(rules: Rules, mode: GameMode) -> dict[tuple[int, int, int], float] | None:
@@ -244,14 +271,51 @@ def _read_cache(rules: Rules, mode: GameMode) -> dict[tuple[int, int, int], floa
     """
     if not rules.solver.reload_table_cache:
         return None
-    path = _cache_path(rules, mode)
+    return _load_table(_cache_path(rules, mode), rules, mode, engine=_engine_fingerprint())
+
+
+def _read_stale_cache(rules: Rules, mode: GameMode) -> dict[tuple[int, int, int], float] | None:
+    """Newest cached table for these rules and mode from an *older engine*, or `None`.
+
+    Only ever a starting point for the fixed point, never an answer: the sweeps'
+    stop test is the true residual, so a stale table costs sweeps, not correctness.
+    Same rules fingerprint means the same item-draw sample, so after a small
+    engine edit the old table sits close to the new fixed point.
+    """
+    if not rules.solver.reload_table_cache:
+        return None
+    current = _cache_path(rules, mode)
+    pattern = f"reload_{mode.name.lower()}_e*_{rules.fingerprint}.json"
+    try:
+        paths = sorted(
+            (p for p in current.parent.glob(pattern) if p != current),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+    except OSError:
+        return None
+    for path in paths:
+        table = _load_table(path, rules, mode, engine=None)
+        if table is not None:
+            return table
+    return None
+
+
+def _load_table(
+    path: Path, rules: Rules, mode: GameMode, engine: str | None
+) -> dict[tuple[int, int, int], float] | None:
+    """Parse one cache file; `engine=None` skips the engine check (stale warm start)."""
     try:
         raw = json.loads(path.read_text())
     except (OSError, ValueError):
         return None
     if not isinstance(raw, dict):
         return None
-    if raw.get("fingerprint") != rules.fingerprint or raw.get("mode") != int(mode):
+    if (
+        raw.get("fingerprint") != rules.fingerprint
+        or (engine is not None and raw.get("engine") != engine)
+        or raw.get("mode") != int(mode)
+    ):
         return None
     try:
         table_raw = raw["table"]
@@ -274,10 +338,14 @@ def _write_cache(
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "fingerprint": rules.fingerprint,
+        "engine": _engine_fingerprint(),
         "mode": int(mode),
         "table": {f"{k[0]},{k[1]},{k[2]}": v for k, v in table.items()},
     }
-    path.write_text(json.dumps(payload))
+    # Write beside, then rename: a kill mid-write must not leave a half file that costs a rebuild.
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(payload))
+    os.replace(tmp, path)
 
 
 # ---------------------------------------------------------------------------
@@ -358,6 +426,10 @@ class Solver:
     is a class rather than the module-level `@lru_cache` SPEC.md §7.1
     sketches — that sketch is illustrative, this instance is the
     implementation.
+
+    `mode` picks the item set only. The Dealer's policy (count-based shot rule, deductions)
+    follows `rules.is_endless` from `rules.toml`, so `BASE` means base items with the
+    endless-mode Dealer; v1 ships double_or_nothing only.
     """
 
     def __init__(self, rules: Rules, mode: GameMode) -> None:
@@ -849,7 +921,7 @@ class Solver:
             for hp_d in range(1, max_hp + 1)
         ]
         if v0 is None and warm_start:
-            v0 = self._warm_start_table(progress)
+            v0 = _read_stale_cache(rules, self.mode) or self._warm_start_table(progress)
         if v0 is None:
             v0 = {key: key[0] / (key[0] + key[1]) for key in keys}
 
