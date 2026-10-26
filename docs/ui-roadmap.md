@@ -1,6 +1,6 @@
 # UI roadmap: a better TUI, then maybe a web UI
 
-Plans only, nothing here is built. Written 2026-10-25, after the live bridge landed.
+Written 2026-10-25, after the live bridge landed. Phase 1 is built (2026-10-25): see "Phase 1 as built" below; the rest is still plans.
 
 ## What changed
 
@@ -36,6 +36,19 @@ Keeps every settled rule: monochrome legibility, no backgrounds, every key on sc
 
 Effort: 1-2 days, mostly `panels.py`. Tests: the existing mono and no-background tests,
 plus a render test per layout.
+
+### Phase 1 as built
+
+| Piece | Where |
+|---|---|
+| Watch layout L2 (hero 58 + side 40, shell strip, event lines), pause box O1, recap R1 | `tui/watch.py` (`panels.render_watch`) |
+| Animations (number, shells, delta, pulse, typewriter, pips, items, wipe, stamps, low-HP looks, progress) | `tui/anim.py` (pure) driven by `tui/watchdriver.py` |
+| 25 fps tick that runs only while something moves | `app._ensure_ticking` / `_tick` |
+| Settings overlay | `ctrl+o`, `tui/settings_screen.py`, saved to `~/.config/buckshotcalc/tui.toml` |
+| Layout switch | watch once the bridge has sent an event; `ctrl+e` forces the entry layout, bridge off also returns to it |
+| Screenshots | `.venv/bin/python scripts/watch_shots.py OUT_DIR` |
+
+Not built: the narrow (about 80 column) layout, and the session strip (no session tracker exists yet).
 
 ## Phase 2: TUI quality of life
 
