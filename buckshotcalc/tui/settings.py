@@ -16,6 +16,7 @@ BACKGROUNDS = ("transparent", "solid")
 NUMBER_ANIMS = ("N1", "N2", "N3", "N4", "N5")
 MOTIONS = ("full", "reduced", "off")
 _BOOLS = ("d1", "d2", "d4", "d5", "pulse")
+REVEAL_SCALES = (0.0, 0.5, 1.0, 1.5)  # timing.REVEAL_SCALE; 0 shows events at once
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,6 +32,7 @@ class Settings:
     d5: bool = True  # header static
     motion: str = "full"
     pulse: bool = True
+    reveal_scale: float = 1.0
 
 
 _CHOICES = {
@@ -61,6 +63,9 @@ def from_mapping(data: dict) -> Settings:
     for name in _BOOLS:
         if isinstance(data.get(name), bool):
             kw[name] = data[name]
+    rs = data.get("reveal_scale")
+    if isinstance(rs, (int, float)) and not isinstance(rs, bool) and rs in REVEAL_SCALES:
+        kw["reveal_scale"] = float(rs)
     cust = data.get("custom")
     if isinstance(cust, dict):
         kw["custom"] = tuple(
@@ -83,7 +88,10 @@ def dumps(s: Settings) -> str:
         v = getattr(s, f.name)
         if f.name == "custom":
             continue
-        out.append(f"{f.name} = " + (str(v).lower() if isinstance(v, bool) else f'"{v}"'))
+        if isinstance(v, bool | float):
+            out.append(f"{f.name} = {str(v).lower() if isinstance(v, bool) else v}")
+        else:
+            out.append(f'{f.name} = "{v}"')
     if s.custom:
         out.append("\n[custom]")
         out += [f'{k} = "{v}"' for k, v in s.custom]

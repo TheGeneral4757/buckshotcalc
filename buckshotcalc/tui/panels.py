@@ -98,6 +98,12 @@ class DashboardViewModel:
     item_keys: tuple[tuple[Item, str], ...] = ()  # display order, with each item's key
     pending_use: bool = False  # `space` pressed: the next letter uses instead of adds
     pending_remove: bool = False  # `-` pressed: the next letter removes instead of adds
+    # -- watch view only (watch.render_watch); the entry dashboard ignores these --
+    plan: analysis.PlanNode | None = None  # best line for this turn
+    forecast: tuple[analysis.ForecastRow, ...] = ()  # what the dealer will probably do
+    recap: tuple[analysis.RecapRow, ...] = ()  # this round's moves, for the end-of-round card
+    events: tuple[str, ...] = ()  # last few released log lines, oldest first
+    load_number: int = 1  # which load of the round (1 = the first)
 
 
 # ---------------------------------------------------------------------------
@@ -691,6 +697,8 @@ _KEY_ROWS: tuple[tuple[str, str, str], ...] = (
     ("", "esc", "back out of the question on screen"),
     ("", "ctrl+t", "build the reload table (again to stop)"),
     ("", "ctrl+g", "take the game's numbers when paused"),
+    ("", "ctrl+e", "switch between the watch view and this one"),
+    ("", "ctrl+o", "look and motion settings"),
     ("", "ctrl+q", "quit"),
 )
 
@@ -771,3 +779,10 @@ def render_dashboard(vm: DashboardViewModel, rules: Rules) -> Group:
     body.add_row(left, middle, right)
 
     return Group(_banner(vm), body, _status_line(vm))
+
+
+def render_watch(vm: DashboardViewModel, settings, frames=None):
+    """The watch layout (see `watch.py`); imported late so panels stays the base module."""
+    from buckshotcalc.tui import watch
+
+    return watch.render_watch(vm, settings, frames)
