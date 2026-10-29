@@ -81,6 +81,7 @@ from buckshotcalc.engine.state import (
     Player,
     Shell,
 )
+from buckshotcalc.tui import advice as advice_mod
 from buckshotcalc.tui import analysis, anim, bridge, panels, theme, timing
 from buckshotcalc.tui import settings as settings_mod
 from buckshotcalc.tui.panels import SetupFields
@@ -193,6 +194,7 @@ class BuckshotApp(App[None]):
         listen: bool = False,
         record: Path | None = None,
         replay: Path | None = None,
+        advice: Path | None = None,
         settings: settings_mod.Settings | None = None,
     ) -> None:
         super().__init__()
@@ -204,6 +206,7 @@ class BuckshotApp(App[None]):
         self.mode = GameMode.DOUBLE_OR_NOTHING
         self.session = Session(self.rules, self.mode, _default_state(self.rules))
         self.solver = Solver(self.rules, self.mode)
+        self._advice = advice_mod.AdviceLog(advice, self.rules, self.mode.name)
         self._item_letters = analysis.build_item_key_map()
         self._letter_to_item = {v: k for k, v in self._item_letters.items()}
 
@@ -270,12 +273,21 @@ class BuckshotApp(App[None]):
     async def _run_bridge(self) -> None:
         def handle(event: dict) -> bridge.Result:
             self._bridge_seen = True
-            rec = self._recommendation_for(_taken_action(event))
+            taken = _taken_action(event)
+            rec = self._recommendation_for(taken)
+            if taken is not None:
+                self._advice.decision(
+                    event.get("seq"), self.session.state, self._result, taken,
+                    self._no_rec_reason(),
+                )
             res = bridge.apply_event(self.session, event, self._bridge)
             self._bridge.status = res.status
             if rec is not None and (res.applied or self._bridge.pending is not None):
                 self._recap_pending.append(rec)
+            if isinstance(event, dict) and event.get("ev") == "end" and not self._bridge.paused:
+                self._advice.round_end(event)
             if isinstance(event, dict) and event.get("ev") == "load" and res.applied:
+                self._advice.load(event)
                 if event.get("kind") == "new_round":
                     self._round_number += 1
                     self._load_number = 1
@@ -299,6 +311,20 @@ class BuckshotApp(App[None]):
         """Show the live state once the reveal time passes."""
         if self._gated_view and bridge.display_released(self._bridge, time.monotonic()):
             self._refresh()
+
+    def _no_rec_reason(self) -> str | None:
+        """Why the calc had no valid recommendation for the current position (item 16)."""
+        if self.session.degraded is not None:
+            return f"degraded: {self.session.degraded}"
+        if self._bridge.paused is not None:
+            return f"withheld: bridge paused ({self._bridge.paused})"
+        if self._reload_table_missing:
+            return "no reload table"
+        if self._result is None or not self._result.children:
+            return "no result yet"
+        if self._result_state != self.session.state:
+            return "stale: result is for an earlier position"
+        return None
 
     def _recommendation_for(
         self, taken: Action | None
@@ -364,6 +390,11 @@ class BuckshotApp(App[None]):
             recap=self._recap.rows(),
             events=snap.log[-3:],
             load_number=self._load_number,
+            # only when the shown result is for the shown position: a held-over
+            # result would get another position's death chances
+            rules=self.rules
+            if snap.result is self._result and self._result_state == snap.state
+            else None,
         )
 
     def _board(self) -> Static:
@@ -977,8 +1008,15 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--replay", type=Path, help="feed a recorded bridge JSONL through the adapter")
     ap.add_argument("--record", type=Path, help="save the live bridge stream to this JSONL file")
+    ap.add_argument("--advice", type=Path, help="advice log file (default: by --record)")
+    ap.add_argument("--no-advice", action="store_true", help="do not save the advice log")
     args = ap.parse_args()
-    BuckshotApp(listen=args.replay is None, record=args.record, replay=args.replay).run()
+    advice = None
+    if not args.no_advice:
+        advice = args.advice or (advice_mod.advice_path_for(args.record) if args.record else None)
+    BuckshotApp(
+        listen=args.replay is None, record=args.record, replay=args.replay, advice=advice
+    ).run()
 
 
 if __name__ == "__main__":

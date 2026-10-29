@@ -158,26 +158,6 @@ def _sample_weighted(outcomes: Sequence[tuple[float, GameState]], rng: random.Ra
     return outcomes[-1][1]
 
 
-def assert_apply_weights_sum_to_one(
-    state: GameState, action, rules: Rules, *, tol: float = 1e-9
-) -> None:
-    """Validation-path helper (not called from the rollout hot loop, per the
-    M5 brief): confirm `apply`'s branch weights sum to 1.0 at `state`/`action`.
-    """
-    outcomes = apply(state, action, rules)
-    total = sum(w for w, _s in outcomes)
-    assert abs(total - 1.0) < tol, f"apply: weights sum to {total}, expected 1.0"
-
-
-def assert_dealer_weights_sum_to_one(state: GameState, rules: Rules, *, tol: float = 1e-9) -> None:
-    """Validation-path helper (not called from the rollout hot loop): confirm
-    `dealer_step`'s branch weights sum to 1.0 at `state`.
-    """
-    branches = dealer_step(state, rules)
-    total = sum(w for w, _a, _s in branches)
-    assert abs(total - 1.0) < tol, f"dealer_step: weights sum to {total}, expected 1.0"
-
-
 # ---------------------------------------------------------------------------
 # Independent reload simulation (SPEC.md §3.1 steps 1 and 3) — deliberately
 # NOT sharing code with `solver.py`'s `_shell_configs`/`_draw_items`. Those

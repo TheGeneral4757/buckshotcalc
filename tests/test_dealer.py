@@ -128,6 +128,21 @@ def test_leak_test_own_glass_does_not_inform_the_dealer():
 # ---------------------------------------------------------------------------
 
 
+def test_dealer_counts_the_true_shells_after_an_unseen_inverter():
+    """L1 B1 with slot 0 inverted: both shells now match, and the Dealer counts the
+    true sequence (FigureOutShell, DealerIntelligence.gd:282-303), so it knows."""
+    state = make_state((None, None), 1, 1)
+    state = state.with_chamber(ChamberState((None, None), 1, 1, inverted0=True))
+    weights = action_weights(state)
+    assert weights == {
+        Action(ActionKind.SHOOT_OPPONENT): pytest.approx(0.5),
+        Action(ActionKind.SHOOT_SELF): pytest.approx(0.5),
+    }
+    for _, actions, succ in dealer_step(state, RULES):
+        fired_live = succ.hp != state.hp
+        assert fired_live == (actions[-1].kind is ActionKind.SHOOT_OPPONENT)
+
+
 def test_one_shell_left_live_closure_gives_certain_shot_at_player():
     state = make_state((None,), unknown_live=1, unknown_blank=0)
     view = dealer_view(state, RULES)

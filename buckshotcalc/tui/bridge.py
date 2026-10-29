@@ -179,7 +179,9 @@ def apply_event(
         bs.last_seq = seq
     try:
         res = _dispatch(session, event, bs, ev)
-    except (SessionError, KeyError, ValueError, TypeError, AssertionError, IndexError) as exc:
+    except (
+        SessionError, KeyError, ValueError, TypeError, AssertionError, IndexError, AttributeError
+    ) as exc:
         return _pause(bs, f"seq {event.get('seq')} {ev}: {exc}")
     if isinstance(seq, int) and not bs.paused and not bs.off and timing.REVEAL_SCALE > 0:
         t = time.monotonic() if now is None else now
@@ -399,5 +401,9 @@ async def serve(
             writer.close()
 
     server = await asyncio.start_server(client, "127.0.0.1", port)
-    async with server:
-        await server.serve_forever()
+    try:
+        async with server:
+            await server.serve_forever()
+    finally:
+        if rec:
+            rec.close()

@@ -56,7 +56,13 @@ that discloses it:
 | Handcuffs / Cigarettes / Medicine | no | — |
 
 The two behaviours that do *not* depend on the value are exactly the two that
-acquire it. So the Dealer never carries a secret across a node where we must
+acquire it.
+
+The same argument covers a slot 0 flipped by an unseen Inverter
+(`ChamberState.inverted0`, SPEC.md §5.2): the Dealer counts the true shells, so
+its view depends on the flipped value, and its turn always ends by firing or
+ejecting slot 0 in front of us. `dealer_step` therefore branches on it at the
+top of the Dealer's turn, the same way. So the Dealer never carries a secret across a node where we must
 act: by the time the secret changes its behaviour, the behaviour has told us the
 secret.
 

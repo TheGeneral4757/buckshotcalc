@@ -131,7 +131,7 @@ def test_medicine_and_inverter():
     apply_event(s, ev("medicine", actor="player", healed=True), bs)
     assert s.state.hp[Player.PLAYER] == 4
     apply_event(s, ev("item", actor="player", item="inverter", stolen=False), bs)
-    assert s.degraded and s.state.items_of(Player.PLAYER)[Item.INVERTER] == 0
+    assert s.state.chamber.inverted0 and s.state.items_of(Player.PLAYER)[Item.INVERTER] == 0
 
 
 def test_dealer_own_glass_and_phone_are_private():
@@ -200,6 +200,38 @@ def test_seq_jump_pauses():
     _n[0] += 5
     apply_event(s, ev("turn", who="player", cuffed_skip=False), bs)
     assert "missing" in bs.paused
+
+
+def test_seq_gap_of_one_pauses():
+    s, bs = setup()
+    _n[0] += 1
+    apply_event(s, ev("turn", who="player", cuffed_skip=False), bs)
+    assert "missing" in bs.paused
+
+
+def test_end_with_hp_mismatch_pauses():
+    s, bs = setup(hp=3)
+    apply_event(s, ev("end", who="dealer"), bs)
+    assert "game says dealer is down" in bs.paused
+
+
+def test_duplicate_end_is_reported_ignored():
+    s, bs = setup(hp=1)
+    apply_event(s, ev("shot", actor="player", target="opponent", shell="live", damage=1), bs)
+    apply_event(s, ev("end", who="dealer"), bs)
+    res = apply_event(s, ev("end", who="dealer"), bs)
+    assert res.status == "duplicate end ignored"
+
+
+def test_malformed_item_map_pauses_instead_of_raising():
+    s, bs = setup()
+    res = apply_event(
+        s,
+        ev("load", kind="reload", live=1, blank=1, hp=[3, 3], max_hp=3,
+           items={"player": [], "dealer": []}),
+        bs,
+    )  # fmt: skip
+    assert not res.applied and bs.paused
 
 
 def test_duplicate_turn_and_end_are_noops():

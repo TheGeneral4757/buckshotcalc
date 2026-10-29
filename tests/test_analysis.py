@@ -8,7 +8,7 @@ import pytest
 
 from buckshotcalc.engine.actions import Action, ActionKind
 from buckshotcalc.engine.solver import SearchCancelled
-from buckshotcalc.engine.state import Item, ItemCounts, Player
+from buckshotcalc.engine.state import ChamberState, GameState, Item, ItemCounts, Player, Shell
 from buckshotcalc.tui import analysis
 from tests.test_tui import RULES, _solver, _state
 
@@ -111,3 +111,33 @@ def test_round_recap_summary():
     rows = rc.rows()
     assert rows[0].followed and not rows[1].followed
     assert rows[1].recommended == "SHOOT DEALER" and rows[1].taken == "SHOOT SELF"
+
+
+# -- item 15(a): the chance a move itself kills the player ---------------------
+
+
+def test_death_chance_shoot_self_and_dealer():
+    s = _state(2, 3, hp=(1, 3))
+    assert analysis.death_chance(s, Action(ActionKind.SHOOT_SELF), RULES) == pytest.approx(0.4)
+    assert analysis.death_chance(s, Action(ActionKind.SHOOT_OPPONENT), RULES) == 0.0
+
+
+def test_death_chance_sawed_known_live():
+    chamber = ChamberState.create((Shell.LIVE, None, None), 1, 1)
+    s = GameState.create(chamber, (2, 3), 4, Player.PLAYER, None, True)
+    assert analysis.death_chance(s, Action(ActionKind.SHOOT_SELF), RULES) == pytest.approx(1.0)
+
+
+def test_death_chance_expired_medicine_at_one_hp():
+    chamber = ChamberState.create((None, None), 1, 1)
+    items = (ItemCounts.of(expired_medicine=1), ItemCounts.empty())
+    s = GameState.create(chamber, (1, 3), 4, Player.PLAYER, items)
+    act = Action(ActionKind.USE, Item.EXPIRED_MEDICINE)
+    assert analysis.death_chance(s, act, RULES) == pytest.approx(0.5)
+
+
+def test_ranked_alternatives_carry_dies():
+    s = _state(2, 3, hp=(1, 3))
+    alts = analysis.ranked_alternatives(_solver().evaluate(s), Player.PLAYER, s, RULES)
+    by = {a.label: a.dies for a in alts}
+    assert by["SHOOT SELF"] == pytest.approx(0.4) and by["SHOOT DEALER"] == 0.0

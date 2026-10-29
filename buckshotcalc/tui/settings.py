@@ -6,6 +6,7 @@ invalid in the file falls back to the default for that field.
 
 from __future__ import annotations
 
+import json
 import os
 import tomllib
 from dataclasses import dataclass, fields
@@ -94,7 +95,7 @@ def dumps(s: Settings) -> str:
             out.append(f'{f.name} = "{v}"')
     if s.custom:
         out.append("\n[custom]")
-        out += [f'{k} = "{v}"' for k, v in s.custom]
+        out += [f'{json.dumps(k)} = "{v}"' for k, v in s.custom]
     return "\n".join(out) + "\n"
 
 

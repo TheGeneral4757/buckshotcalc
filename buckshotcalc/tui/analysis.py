@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 
 from buckshotcalc.engine.actions import Action, ActionKind, apply
 from buckshotcalc.engine.dealer import dealer_step
+from buckshotcalc.engine.rules import Rules
 from buckshotcalc.engine.solver import ReloadProgress, SearchResult
 from buckshotcalc.engine.state import GameState, Item, Player, Shell
 
@@ -32,6 +33,16 @@ def action_label(action: Action, seat: Player) -> str:
     return str(action)
 
 
+def death_chance(state: GameState, action: Action, rules: Rules) -> float:
+    """Chance `action` at `state` leaves the player at 0 HP as its direct result.
+
+    Summed weight of `apply`'s outcomes with player HP 0 (decisions-pending
+    item 15(a)). Immediate risk only, no recursion: the Dealer's reply is not
+    counted, and shooting the Dealer is 0 by this definition.
+    """
+    return sum((w for w, s in apply(state, action, rules) if s.hp[0] <= 0), 0.0)
+
+
 @dataclass(frozen=True, slots=True)
 class RankedAlternative:
     """One root action, ready for the ranked-alternatives panel (SPEC.md §8)."""
@@ -40,10 +51,11 @@ class RankedAlternative:
     value: float
     wasted: bool
     is_best: bool
+    dies: float = 0.0  # item 15(a): chance this move itself kills the player
 
 
 def ranked_alternatives(
-    result: SearchResult, seat: Player
+    result: SearchResult, seat: Player, state: GameState | None = None, rules: Rules | None = None
 ) -> tuple[RankedAlternative, ...]:
     """`result.children` (already descending by value) as display rows.
 
@@ -58,9 +70,22 @@ def ranked_alternatives(
             value=c.value,
             wasted=c.wasted,
             is_best=(i == 0),
+            dies=dies_for(state, c.action, rules, seat),
         )
         for i, c in enumerate(result.children)
     )
+
+
+def dies_for(state: GameState | None, action: Action, rules: Rules | None, seat: Player) -> float:
+    """`death_chance` for a display row; 0 when the view has no matching result (`rules` None)."""
+    if state is None or rules is None or seat is not Player.PLAYER or state.turn is not seat:
+        return 0.0
+    return death_chance(state, action, rules)
+
+
+def dies_text(dies: float) -> str:
+    """Plain-English suffix for a move's immediate death chance; empty at 0."""
+    return f"dies {dies * 100:.0f}%" if dies > 0 else ""
 
 
 @dataclass(frozen=True, slots=True)

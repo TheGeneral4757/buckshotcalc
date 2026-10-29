@@ -170,6 +170,10 @@ class ItemCounts:
         return self.total() >= max_slots
 
 
+def _other(shell: Shell) -> Shell:
+    return Shell.BLANK if shell == Shell.LIVE else Shell.LIVE
+
+
 @dataclass(frozen=True, slots=True)
 class ChamberState:
     """Partial knowledge of the remaining shell sequence (SPEC.md §5).
@@ -179,11 +183,18 @@ class ChamberState:
     uniformly from the pool (`unknown_live`, `unknown_blank`).
 
     Invariant: `slots.count(None) == unknown_live + unknown_blank`.
+
+    `inverted0` (SPEC.md §5.2): slot 0 is unresolved and was flipped by an odd
+    number of Inverters nobody saw the result of. The pool still counts its
+    *original* shell, so the chambered shell is the opposite of a pool draw:
+    `p_live` reads the blank share, and seeing X there removes a not-X from the
+    pool. The game shows nothing on an Inverter, so this is never a reveal.
     """
 
     slots: tuple[Shell | None, ...]
     unknown_live: int
     unknown_blank: int
+    inverted0: bool = False
 
     def __post_init__(self) -> None:
         if self.unknown_live < 0 or self.unknown_blank < 0:
@@ -199,6 +210,8 @@ class ChamberState:
                 f"slots.count(None) == {none_count} but "
                 f"unknown_live + unknown_blank == {pool}"
             )
+        if self.inverted0 and (not self.slots or self.slots[0] is not None):
+            raise ValueError("ChamberState: inverted0 requires an unresolved slot 0")
 
     @classmethod
     def create(
@@ -218,10 +231,15 @@ class ChamberState:
         if self.slots[0] is not None:
             return float(self.slots[0] == Shell.LIVE)
         total = self.unknown_live + self.unknown_blank
-        return self.unknown_live / total
+        return (self.unknown_blank if self.inverted0 else self.unknown_live) / total
 
     def total_live(self) -> int:
-        """Resolved live shells plus the live shells still in the pool."""
+        """Resolved live shells plus the live shells still in the pool.
+
+        With `inverted0` this counts slot 0's pre-flip shell, so it is not the
+        true remaining total; `dealer_step` resolves slot 0 before the Dealer
+        counts.
+        """
         return sum(1 for s in self.slots if s == Shell.LIVE) + self.unknown_live
 
     def total_blank(self) -> int:
@@ -243,7 +261,10 @@ class ChamberState:
         """
         if self.slots[index] is not None:
             raise ValueError(f"ChamberState.resolve: slot {index} is already resolved")
-        if shell == Shell.LIVE:
+        # Seeing `shell` on an inverted slot 0 means its pre-flip original, the
+        # shell the pool still counts, was the other type.
+        drawn = _other(shell) if index == 0 and self.inverted0 else shell
+        if drawn == Shell.LIVE:
             if self.unknown_live <= 0:
                 raise ValueError("ChamberState.resolve: no live shells left in the pool")
             unknown_live, unknown_blank = self.unknown_live - 1, self.unknown_blank
@@ -252,7 +273,8 @@ class ChamberState:
                 raise ValueError("ChamberState.resolve: no blank shells left in the pool")
             unknown_live, unknown_blank = self.unknown_live, self.unknown_blank - 1
         new_slots = tuple(shell if i == index else s for i, s in enumerate(self.slots))
-        return ChamberState(new_slots, unknown_live, unknown_blank).deduce()
+        inverted0 = self.inverted0 and index != 0
+        return ChamberState(new_slots, unknown_live, unknown_blank, inverted0).deduce()
 
     def pop(self) -> ChamberState:
         """Drop slot 0. It must already be resolved — callers resolve first.
@@ -274,6 +296,11 @@ class ChamberState:
         """
         if self.unknown_live == 0 and self.unknown_blank == 0:
             return self  # nothing left to deduce
+        if self.inverted0 and (self.unknown_live == 0 or self.unknown_blank == 0):
+            # The pool is one type, so slot 0's original is too: it now holds the other.
+            pool_type = Shell.BLANK if self.unknown_live == 0 else Shell.LIVE
+            rest = tuple(pool_type if s is None else s for s in self.slots[1:])
+            return ChamberState((_other(pool_type),) + rest, 0, 0)
         if self.unknown_live == 0:
             new_slots = tuple(Shell.BLANK if s is None else s for s in self.slots)
             return ChamberState(new_slots, 0, 0)

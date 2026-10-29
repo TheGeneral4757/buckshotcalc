@@ -1200,6 +1200,34 @@ def test_noop_cigarettes_at_max_hp_is_not_the_top_pick():
     assert not (top.kind is ActionKind.USE and top.item is Item.CIGARETTES)
 
 
+def test_two_inverters_are_not_a_free_magnifying_glass():
+    """1L1B, hp (1,1), two Inverters (SPEC.md §5.2). Inverting unseen makes both
+    shells match, so shooting the Dealer wins 1/2 and a blank leaves the Dealer a
+    known blank, which it fires at itself into a reload: 1/2 + 1/2 * R(1,1) = 0.75.
+    The old reveal-on-invert model said 1.0 (invert, look, invert back if blank)."""
+    solver = _stub_solver(mode=GameMode.DOUBLE_OR_NOTHING)
+    two_inv = _state(1, 1, hp=(1, 1), turn=Player.PLAYER, max_hp=2,
+                     items=(_items(inverter=2), ItemCounts.empty()))
+    glass = _state(1, 1, hp=(1, 1), turn=Player.PLAYER, max_hp=2,
+                   items=(_items(magnifying_glass=1), ItemCounts.empty()))
+    assert solver.value(two_inv) == pytest.approx(0.75)
+    assert solver.value(glass) == pytest.approx(1.0)
+
+
+def test_noop_use_loses_a_tie_with_a_real_item_use():
+    """1L2B at full HP with cigarettes, glass and beer: smoking ties the best item
+    line exactly (the cigarette is worth nothing more) and used to win on `Item`
+    order, so the calc said "use cigarettes"."""
+    state = _state(
+        1, 2, hp=(2, 2), turn=Player.PLAYER, max_hp=2,
+        items=(_items(cigarettes=1, magnifying_glass=1, beer=1), ItemCounts.empty()),
+    )
+    children = _stub_solver(mode=GameMode.DOUBLE_OR_NOTHING).evaluate(state).children
+    smoke = next(c for c in children if c.action.item is Item.CIGARETTES)
+    assert smoke.value == pytest.approx(children[0].value, abs=1e-12)
+    assert children[0].action.item is not Item.CIGARETTES
+
+
 # ---------------------------------------------------------------------------
 # Cancellation
 # ---------------------------------------------------------------------------

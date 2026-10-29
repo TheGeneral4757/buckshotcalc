@@ -38,12 +38,14 @@ from functools import lru_cache
 from buckshotcalc.engine.rules import Rules
 from buckshotcalc.engine.state import ChamberState, GameState, Item, ItemCounts, Player, Shell
 
-#: A chamber slot is one of three things: unresolved, blank, or live. Fixed
+#: A chamber slot is unresolved, blank, or live; slot 0 may also be unresolved
+#: and inverted (`ChamberState.inverted0`). Fixed
 #: by the `Shell`/`None` domain itself, not a `rules.toml` bound.
 _SLOT_UNRESOLVED = 0
 _SLOT_BLANK = 1
 _SLOT_LIVE = 2
-_SLOT_WIDTH = 2  # bits(0..2)
+_SLOT_INVERTED = 3  # slot 0 unresolved with `ChamberState.inverted0` set
+_SLOT_WIDTH = 2  # bits(0..3)
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,7 +241,7 @@ def _pack_state(state: GameState, w: _Widths) -> int:
         if i < length:
             slot = slots[i]
             if slot is None:
-                slot_code = _SLOT_UNRESOLVED
+                slot_code = _SLOT_INVERTED if i == 0 and chamber.inverted0 else _SLOT_UNRESOLVED
             elif slot == Shell.LIVE:
                 slot_code = _SLOT_LIVE
             else:
@@ -292,9 +294,10 @@ def decode(code: int, rules: Rules) -> GameState:
 
     length = values["chamber_length"]
     slots: list[Shell | None] = []
+    inverted0 = length > 0 and values["slot0"] == _SLOT_INVERTED
     for i in range(length):
         slot_code = values[f"slot{i}"]
-        if slot_code == _SLOT_UNRESOLVED:
+        if slot_code == _SLOT_UNRESOLVED or (i == 0 and inverted0):
             slots.append(None)
         elif slot_code == _SLOT_LIVE:
             slots.append(Shell.LIVE)
@@ -302,7 +305,9 @@ def decode(code: int, rules: Rules) -> GameState:
             slots.append(Shell.BLANK)
         else:
             raise ValueError(f"memo_key.decode: slot {i} has invalid code {slot_code}")
-    chamber = ChamberState(tuple(slots), values["unknown_live"], values["unknown_blank"])
+    chamber = ChamberState(
+        tuple(slots), values["unknown_live"], values["unknown_blank"], inverted0
+    )
 
     mask = values["dealer_knows_mask"]
     dealer_knows = frozenset(i for i in range(w.max_total) if mask & (1 << i))

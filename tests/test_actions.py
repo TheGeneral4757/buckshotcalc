@@ -313,34 +313,50 @@ def test_player_burner_phone_clamps_index_7_to_6_with_eight_shells():
 # ---------------------------------------------------------------------------
 
 
-def test_inverter_on_unresolved_slot_is_a_chance_node_and_shrinks_pool():
-    """L2 B1 (3 shells): the pool, not just slot 0, must change."""
+def test_inverter_on_unresolved_slot_flips_unseen_and_reveals_nothing():
+    """L2 B1: ItemInteraction.gd:165-170 flips silently, so slot 0 stays unknown."""
     items = (ItemCounts.of(inverter=1), ItemCounts.empty())
-    state = make_state(
-        (None, None, None), unknown_live=2, unknown_blank=1, items=items
-    )
-    outcomes = apply(state, Action(ActionKind.USE, Item.INVERTER), RULES)
-    assert len(outcomes) == 2
-    assert sum(w for w, _ in outcomes) == pytest.approx(1.0)
+    state = make_state((None, None, None), unknown_live=2, unknown_blank=1, items=items)
+    ((weight, result),) = apply(state, Action(ActionKind.USE, Item.INVERTER), RULES)
+    assert weight == 1.0
+    chamber = result.chamber
+    assert chamber.slots == (None, None, None)
+    assert chamber.inverted0
+    assert (chamber.unknown_live, chamber.unknown_blank) == (2, 1)  # pool counts originals
+    assert chamber.p_live() == pytest.approx(1 / 3)  # live now only if it was blank
 
-    # p = unknown_live/total = 2/3: slot 0 "was live" -> becomes BLANK,
-    # unknown_live -= 1 (2 -> 1), unknown_blank unchanged (1).
-    weight_a, result_a = outcome_for(
-        outcomes, lambda s: s.chamber.slots[0] == Shell.BLANK
-    )
-    assert weight_a == pytest.approx(2.0 / 3.0)
-    assert result_a.chamber.unknown_live == 1
-    assert result_a.chamber.unknown_blank == 1
 
-    # otherwise (p = 1/3): slot 0 "was blank" -> becomes LIVE,
-    # unknown_blank -= 1 (1 -> 0) -> pool now all-live, deduce cascades.
-    weight_b, result_b = outcome_for(
-        outcomes, lambda s: s.chamber.slots[0] == Shell.LIVE
-    )
-    assert weight_b == pytest.approx(1.0 / 3.0)
-    assert result_b.chamber.unknown_blank == 0
-    # deduce closed the remaining unresolved slots since only live remained.
-    assert all(s == Shell.LIVE for s in result_b.chamber.slots)
+def test_two_inverters_on_an_unresolved_slot_cancel():
+    items = (ItemCounts.of(inverter=2), ItemCounts.empty())
+    state = make_state((None, None, None), unknown_live=2, unknown_blank=1, items=items)
+    inv = Action(ActionKind.USE, Item.INVERTER)
+    ((_, once),) = apply(state, inv, RULES)
+    ((_, twice),) = apply(once, inv, RULES)
+    assert twice.chamber == state.chamber
+
+
+def test_seeing_an_inverted_shell_removes_the_opposite_from_the_pool():
+    """L2 B1 inverted: a fired LIVE (p 1/3) was the blank, so both others are live."""
+    items = (ItemCounts.of(inverter=1), ItemCounts.empty())
+    state = make_state((None, None, None), unknown_live=2, unknown_blank=1, items=items)
+    ((_, inverted),) = apply(state, Action(ActionKind.USE, Item.INVERTER), RULES)
+    outcomes = apply(inverted, Action(ActionKind.SHOOT_OPPONENT), RULES)
+    by_hp = {o.hp[1]: (w, o) for w, o in outcomes}
+    w_live, after_live = by_hp[2]
+    w_blank, after_blank = by_hp[3]
+    assert w_live == pytest.approx(1 / 3)
+    assert after_live.chamber.slots == (Shell.LIVE, Shell.LIVE)
+    assert w_blank == pytest.approx(2 / 3)
+    assert after_blank.chamber.slots == (None, None)
+    assert (after_blank.chamber.unknown_live, after_blank.chamber.unknown_blank) == (1, 1)
+    assert not after_blank.chamber.inverted0
+
+
+def test_inverted_slot0_closes_when_the_pool_does():
+    """L1 B1 inverted, phone sees slot 1 LIVE: slot 0's original was the blank, now live."""
+    chamber = ChamberState((None, None), 1, 1, inverted0=True)
+    assert chamber.resolve(1, Shell.LIVE).slots == (Shell.LIVE, Shell.LIVE)
+    assert chamber.resolve(1, Shell.BLANK).slots == (Shell.BLANK, Shell.BLANK)
 
 
 def test_inverter_on_resolved_slot_is_a_plain_flip_no_pool_change():

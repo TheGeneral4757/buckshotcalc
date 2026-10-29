@@ -70,6 +70,13 @@ control assertion was passing on the hash of the rules file and started
 failing the moment an unrelated dealer patch changed it. Fixed by pinning
 that test to 32 samples; see its docstring.
 
+**2026-10-26: keep 64 — operator approved the audit's recommendation.** DoN builds in ~26 min at 64; a
+sweep scales about linearly with samples, so 128 is ~50 min for ±0.0047 and 256
+~100 min for ±0.0034. That buys at most ~0.2-0.3 points. The modelling errors
+are an order of magnitude larger: the Inverter leak just fixed (mean +3.0, max
++33 points over Inverter positions) and §15.13's carried-item blindness
+(+0.03 to +0.09, settled below). Spend build time on §15.13 before samples.
+
 ## 2. Bounding the fixed point's memo — measured, not applied
 
 **Status: SETTLED — superseded, no action needed.**
@@ -175,7 +182,13 @@ time.
 
 ## 6. Our belief cannot represent a mixture, and two Dealer actions need one
 
-**Status: SETTLED as option (a) — implemented. Operator's call, this session.**
+**Status: SUPERSEDED 2026-10-26 for the Inverter.** The mixture turned out to
+need one bit, not a set of states: `ChamberState.inverted0` (SPEC.md §5.2)
+represents an unseen flip exactly, so `Session` no longer degrades and the
+recommendation stays on. `Session.degraded` is kept as a channel but nothing
+sets it now. The Phone half below is unchanged.
+
+**Previous status: SETTLED as option (a) — implemented. Operator's call, this session.**
 
 `Session` now refuses the unknowable entry and marks the chamber degraded
 until an observation collapses it (`Session.degraded`, `DEGRADED_INVERTER`).
@@ -508,6 +521,67 @@ log: aligned columns, one row per sweep, timestamps and a wall-clock ETA.
 That makes it a cleaner CLI, not a TUI.
 
 ---
+
+## 15. A safety preference at low HP — the operator's call
+
+**Status: (a) BUILT 2026-10-26 (`analysis.death_chance`, shown as "dies N%" in the alternatives and the watch side list); (b) waits on item 16's data.
+Raised by the operator, 2026-10-26.** They would rather take the
+safer line than the statistically better one, especially at 1 HP (e.g. not
+shooting themselves at ~40% live even when that maximizes `P(win)`).
+
+What the maths says first: a round is binary and health never carries across
+rounds (SPEC §15.7), so a line with lower `P(win)` loses more rounds and more
+Double or Nothing runs. "Safer" only pays if the numbers are wrong. They were
+wrong in one flattering place until today (the Inverter leak, SPEC §5.2), and
+still lean optimistic in two (§15.9 Dealer phone; the worst-10 rows of the
+2026-10-25 §12.1 run all read +0.001 to +0.003 high).
+
+Options, none built:
+
+- **(a) Show, don't change.** Add "dies this turn" (the chance this action
+  ends with us at 0 HP before the Dealer moves) beside each ranked action.
+  The operator weighs it. Zero cost to `P(win)` unless they choose to.
+- **(b) Safety margin.** Recommend the lowest-immediate-death action among
+  those within `m` points of the best (`m` in settings, default 0 = today).
+  Costs at most `m` per decision, typically far less. Display-only: no table
+  rebuild.
+- **(c) Risk-weighted objective.** Penalize death inside the search. Rebuild
+  per setting, and no longer the `P(win)` §1.1 locks in. Not recommended.
+
+Recommendation: (a) now, (b) once item 16's log shows how often the operator
+deviates and what it costs them.
+
+## 16. Advice log — recommendation vs what the operator did
+
+**Status: BUILT 2026-10-26: writer `tui/advice.py` (hooked in `app.py` `_run_bridge`; `--advice FILE`, `--no-advice`), report `scripts/advice_report.py` (not `sim/`). Requested by the operator.**
+
+Today only the raw bridge stream is saved (`temp/games/*.jsonl`); the
+recommendation lives in memory (`RecapRow`) and dies with the round.
+
+Plan:
+
+1. **Record** at `app.py` `_run_bridge.handle`, where `_recommendation_for` already
+   pairs the pre-event state with the best action, before `apply_event`. One
+   JSON line per player decision to `temp/advice/<same stamp as the game
+   log>.jsonl`: game file + `seq`, rules and engine fingerprints, the state
+   (`memo_key.encode` plus a readable summary: counts, HP, items, known
+   slots), every ranked child `(action, value)`, the action taken and its
+   value, and why a row has no recommendation when it does not (stale
+   result, withheld, no table). Item 15(a)'s immediate-death figure per
+   child, once built. A `round_end` row with the winner.
+2. **Report** with `sim/advice_report.py` (stdlib), over all logs:
+   - *Calibration:* bucket predicted `P(win)` at each round's first decision
+     against actual outcomes. This is the only check against the real game;
+     §12.1's Monte Carlo shares the engine's rules, so it cannot catch a rule
+     error (it passed with the Inverter leak in place).
+   - *Deviations:* rate and summed cost (`best - taken`) by situation: HP,
+     shell count, shoot vs item, which item.
+   - *Preference fit:* e.g. at 1 HP, how often the operator takes the
+     lower-death move and at what gap; that gap is item 15(b)'s `m`.
+   - *Re-solve:* rerun old states on the current engine, so engine fixes
+     are not mistaken for operator mistakes.
+3. **Sample size:** deviation patterns read after ~50 deviations; calibration
+   needs a few hundred rounds for ±5-point buckets.
 
 ## Measured runs
 

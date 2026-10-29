@@ -52,6 +52,8 @@ def _chamber_variants(length: int) -> list[ChamberState]:
         variants.append(ChamberState(combo, 0, 0))
     for unknown_live in range(length + 1):
         variants.append(ChamberState((None,) * length, unknown_live, length - unknown_live))
+    for unknown_live in range(1, length):
+        variants.append(ChamberState((None,) * length, unknown_live, length - unknown_live, True))
     if length >= 2:
         rest = length - 1
         for first in (Shell.LIVE, Shell.BLANK):

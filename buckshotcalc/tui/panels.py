@@ -104,6 +104,7 @@ class DashboardViewModel:
     recap: tuple[analysis.RecapRow, ...] = ()  # this round's moves, for the end-of-round card
     events: tuple[str, ...] = ()  # last few released log lines, oldest first
     load_number: int = 1  # which load of the round (1 = the first)
+    rules: Rules | None = None  # for the per-move death chance (item 15(a)); None hides it
 
 
 # ---------------------------------------------------------------------------
@@ -679,7 +680,9 @@ class _AlternativeRows:
 
     def __rich_console__(self, console, options):
         labels = [
-            plain_action(a.label) + (f" {theme.WASTED_MARK} wastes it" if a.wasted else "")
+            plain_action(a.label)
+            + (f" {theme.WASTED_MARK} wastes it" if a.wasted else "")
+            + (f" - {analysis.dies_text(a.dies)}" if a.dies > 0 else "")
             for a in self._alts
         ]
         width = options.max_width
@@ -705,7 +708,7 @@ class _AlternativeRows:
 def _alternatives_panel(vm: DashboardViewModel) -> Panel:
     rows: list[RenderableType] = []
     alternatives = (
-        analysis.ranked_alternatives(vm.result, vm.seat)
+        analysis.ranked_alternatives(vm.result, vm.seat, vm.state, vm.rules)
         if vm.result is not None and not _withheld(vm)
         else ()
     )

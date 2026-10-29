@@ -592,3 +592,16 @@ def test_low_health_reaches_the_recap_card_and_the_pause_box():
         lines = watch.build_lines(vm, st, watch.WatchFrames())
         card = ["".join(c for c, _ in ln.c)[:watch.HERO_W] for ln in lines[1:16]]
         assert any(c in "╎╌┄" for row in card for c in row)  # cracked
+
+
+def test_watch_alternatives_show_death_chance():
+    from tests.test_tui import RULES, _solver, _state
+
+    s = _state(2, 3, hp=(1, 3))
+    vm = DashboardViewModel(
+        state=s, result=_solver().evaluate(s), solving=False, reload_table_missing=False,
+        rules=RULES,
+    )
+    console = Console(width=200, no_color=True, force_terminal=False, record=True)
+    console.print(render_watch(vm, settings.Settings(pulse=False)))
+    assert "dies 40%" in console.export_text()

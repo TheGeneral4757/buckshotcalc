@@ -394,29 +394,24 @@ def test_recent_log_returns_last_n_entries():
 
 
 # ---------------------------------------------------------------------------
-# SPEC.md §15.16(b) — the Inverter on an unresolved shell, settled as option
-# (a) of docs/decisions-pending.md item 6: refuse the unknowable entry and
-# degrade, rather than commit to a branch nobody observed.
+# SPEC.md §5.2 / §15.16(b) — the Inverter on an unresolved shell flips unseen:
+# the engine tracks it exactly (`ChamberState.inverted0`), nothing degrades.
 # ---------------------------------------------------------------------------
 
 
-def test_inverter_on_unresolved_shell_degrades_instead_of_guessing():
-    """The item is spent, the chamber is untouched, and `P(win)` is off the table.
-
-    The pre-flip chamber is the one chamber that commits to neither branch,
-    so it is what the session keeps. Slot 0's true distribution is the pool's
-    inverted — unrepresentable — which is exactly what `degraded` announces.
-    """
+def test_inverter_on_unresolved_shell_is_tracked_as_flipped_not_degraded():
     session = _session(_state(2, 2, items=(ItemCounts.of(inverter=1), ItemCounts.empty())))
     before = session.state.chamber
 
     session.record_inverter()
 
-    assert session.degraded is not None
-    assert "INVERTER" in session.degraded
-    assert session.state.chamber == before, "the chamber must not commit to a branch"
+    chamber = session.state.chamber
+    assert session.degraded is None
+    assert chamber.inverted0 and chamber.slots == before.slots
     assert session.state.items_of(Player.PLAYER)[Item.INVERTER] == 0, "the item is spent"
-    assert "degraded" in session.log[-1]
+    assert "unseen" in session.log[-1]
+    session.undo()
+    assert session.state.chamber == before
 
 
 def test_inverter_on_resolved_shell_is_an_exact_flip_and_does_not_degrade():
@@ -433,48 +428,7 @@ def test_inverter_on_resolved_shell_is_an_exact_flip_and_does_not_degrade():
     assert session.state.chamber.slots[0] is Shell.BLANK
 
 
-def test_degraded_belief_clears_when_the_shell_is_finally_observed():
-    """"Until the next observation collapses it" — firing the shell is that observation."""
-    session = _session(_state(2, 2, items=(ItemCounts.of(inverter=1), ItemCounts.empty())))
-    session.record_inverter()
-    assert session.degraded is not None
-
-    session.record_shot(at_self=True, shell=Shell.BLANK)
-
-    assert session.degraded is None, (
-        "the fired shell is a real observation: the pool is back on a footing "
-        "the engine can represent"
-    )
-
-
-def test_degraded_belief_survives_an_event_that_observes_nothing():
-    session = _session(
-        _state(2, 2, items=(ItemCounts.of(inverter=1, cigarettes=1), ItemCounts.empty()), hp=(3, 4))
-    )
-    session.record_inverter()
-    session.use_item(Item.CIGARETTES)
-    assert session.degraded is not None, "healing tells us nothing about the shell"
-
-
-def test_undo_restores_the_degraded_flag():
-    """Undo restores the *whole* prior belief, not just the prior `GameState`."""
-    session = _session(_state(2, 2, items=(ItemCounts.of(inverter=1), ItemCounts.empty())))
-    session.record_inverter()
-    assert session.degraded is not None
-
-    session.undo()
-
-    assert session.degraded is None
-
-    session.record_inverter()
-    session.record_shot(at_self=True, shell=Shell.BLANK)
-    assert session.degraded is None
-    session.undo()
-    assert session.degraded is not None, "undoing the observation restores the degradation"
-
-
-def test_stolen_inverter_on_unresolved_shell_also_degrades():
-    """Stealing the Inverter does not make its branch visible (§15.16(b))."""
+def test_stolen_inverter_on_unresolved_shell_is_tracked_the_same_way():
     session = _session(
         _state(
             2,
@@ -483,7 +437,7 @@ def test_stolen_inverter_on_unresolved_shell_also_degrades():
         )
     )
     session.steal(Item.INVERTER)
-    assert session.degraded is not None
+    assert session.degraded is None and session.state.chamber.inverted0
 
 
 # ---------------------------------------------------------------------------
@@ -543,7 +497,7 @@ def test_dealer_phone_log_line_says_the_slot_was_assumed():
 
 
 # ---------------------------------------------------------------------------
-# Degraded Inverter: the observed shell is the FLIPPED one, so the pool loses
+# Unseen Inverter: the observed shell is the FLIPPED one, so the pool loses
 # the opposite (original) shell. Saw carry across a last-shell Beer (§15.18).
 # ---------------------------------------------------------------------------
 
@@ -551,7 +505,7 @@ _INV = lambda: (ItemCounts.of(inverter=2, magnifying_glass=1, beer=1), ItemCount
 
 
 @pytest.mark.parametrize("seen", [Shell.BLANK, Shell.LIVE])
-def test_shot_after_degraded_inverter_removes_the_opposite_shell(seen):
+def test_shot_after_unseen_inverter_removes_the_opposite_shell(seen):
     s = _session(_state(2, 2, items=_INV()))
     s.record_inverter()
     s.record_shot(at_self=True, shell=seen)
@@ -561,7 +515,7 @@ def test_shot_after_degraded_inverter_removes_the_opposite_shell(seen):
     assert (c.total_live(), c.total_blank()) == ((1, 2) if seen is Shell.BLANK else (2, 1))
 
 
-def test_glass_after_degraded_inverter_sets_slot_and_removes_opposite():
+def test_glass_after_unseen_inverter_sets_slot_and_removes_opposite():
     s = _session(_state(2, 2, items=_INV()))
     s.record_inverter()
     s.record_glass(Shell.LIVE)
@@ -570,10 +524,10 @@ def test_glass_after_degraded_inverter_sets_slot_and_removes_opposite():
     # original blank flipped to live: the chamber now holds 3 live / 1 blank
     assert (c.total_live(), c.total_blank()) == (3, 1)
     s.undo()
-    assert s.degraded and s.state.chamber.slots[0] is None
+    assert s.state.chamber.inverted0 and s.state.chamber.slots[0] is None
 
 
-def test_beer_after_degraded_inverter_removes_opposite_shell():
+def test_beer_after_unseen_inverter_removes_opposite_shell():
     s = _session(_state(2, 2, items=_INV()))
     s.record_inverter()
     s.record_beer(Shell.BLANK)

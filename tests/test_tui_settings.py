@@ -18,6 +18,13 @@ def test_roundtrip(tmp_path):
     hash(s)
 
 
+def test_custom_key_needing_quotes_roundtrips(tmp_path):
+    p = tmp_path / "t.toml"
+    s = settings.Settings(palette="custom", custom=(("a b", "#112233"),))
+    settings.save(s, p)
+    assert settings.load(p) == s
+
+
 def test_missing_and_garbage_give_defaults(tmp_path):
     assert settings.load(tmp_path / "none.toml") == settings.Settings()
     bad = tmp_path / "bad.toml"

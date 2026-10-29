@@ -83,8 +83,24 @@ def _is_wasted_adrenaline(action: Action) -> bool:
     return action.item is Item.ADRENALINE and action.steal is None
 
 
-def _tie_penalty(action: Action) -> float:
-    if _is_wasted_adrenaline(action):
+def _is_no_op(state: GameState, outcomes: tuple[tuple[float, GameState], ...]) -> bool:
+    """The use changed nothing but the mover's own rack and item count.
+
+    Cigarettes at full HP, a Glass on a known shell, a Phone with nothing left
+    to reveal: they tie the best line whenever the spent item was worth nothing
+    more (often, since a reload values held items at zero, SPEC.md §15.13), and
+    must not win that tie on `Item` order.
+    """
+    if len(outcomes) != 1:
+        return False
+    mover = state.turn
+    succ = outcomes[0][1].with_items(mover, state.items_of(mover))
+    succ = succ.with_items_used_this_turn(state.items_used_this_turn)
+    return succ.canonical() == state.canonical()
+
+
+def _tie_penalty(action: Action, no_op: bool = False) -> float:
+    if _is_wasted_adrenaline(action) or no_op:
         return 1e-9
     if action.kind is ActionKind.USE:
         return 2e-10
@@ -236,6 +252,22 @@ def _cache_dir() -> Path:
 _ENGINE_MODULES = ("state", "rules", "actions", "dealer", "memo_key", "solver")
 
 
+def _stable_dump(node: object) -> str:
+    """`ast.dump` without the per-interpreter noise: PyPy 3.12 and CPython 3.13 add or drop
+    optional fields, so unset (`None`/empty) fields are skipped. Keeps a table built under
+    pypy3 valid for the CPython calc."""
+    if isinstance(node, ast.AST):
+        fields = ",".join(
+            f"{k}={_stable_dump(v)}"
+            for k, v in ast.iter_fields(node)
+            if v is not None and v != []
+        )
+        return f"{type(node).__name__}({fields})"
+    if isinstance(node, list):
+        return "[" + ",".join(_stable_dump(v) for v in node) + "]"
+    return repr(node)
+
+
 @cache
 def _engine_fingerprint() -> str:
     """sha256 over the engine's code, ignoring comments, docstrings and layout."""
@@ -249,7 +281,7 @@ def _engine_fingerprint() -> str:
                 and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str)
             ):
                 node.body = body[1:] or [ast.Pass()]
-        h.update(ast.dump(tree).encode())
+        h.update(_stable_dump(tree).encode())
     return h.hexdigest()
 
 
@@ -520,10 +552,14 @@ class Solver:
             total = len(actions) or len(dealer_branches) or 1
             report(0, total)
             scored: list[tuple[Action, float]] = []
+            no_ops: set[Action] = set()
             if player_node:
                 for i, action in enumerate(actions, 1):
                     v = 0.0
-                    for weight, successor in apply(state, action, self.rules):
+                    outcomes = apply(state, action, self.rules)
+                    if action.kind is ActionKind.USE and _is_no_op(state, outcomes):
+                        no_ops.add(action)
+                    for weight, successor in outcomes:
                         cv, _ = self._expectimax(
                             successor, self._memo, self.reload_value, count_nodes=True
                         )
@@ -544,11 +580,13 @@ class Solver:
                 best_value = max(v for _, v in scored)
                 # On an exact tie prefer the move that risks nothing: shoot the
                 # opponent, then shoot self, then any item use; a wasted
-                # Adrenaline is worst. The penalties sit below the 1e-9 tie
+                # Adrenaline or a no-op use is worst. The penalties sit below the 1e-9 tie
                 # tolerance and far above float noise (~1e-16); values are untouched.
                 # Remaining ties keep `legal_actions` order (stable sort).
                 ranked = sorted(
-                    scored, key=lambda pair: pair[1] - _tie_penalty(pair[0]), reverse=True
+                    scored,
+                    key=lambda pair: pair[1] - _tie_penalty(pair[0], pair[0] in no_ops),
+                    reverse=True,
                 )
                 children = tuple(
                     ChildValue(action=a, value=v, wasted=v < best_value - _WASTE_EPSILON)

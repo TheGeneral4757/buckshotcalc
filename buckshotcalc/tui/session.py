@@ -40,14 +40,6 @@ from buckshotcalc.tui.analysis import item_display_name
 
 Outcome = tuple[float, GameState]
 
-#: Why the chamber stopped being trustworthy — see `Session.record_inverter`
-#: and SPEC.md §15.16(b). A single string constant, not a free-form message,
-#: so the TUI can render one reason and the tests can assert on it.
-DEGRADED_INVERTER = (
-    "INVERTER on an unresolved shell: our belief is a mixture over both "
-    "branches and a chamber can hold only one. P(win) suppressed until the "
-    "shell is observed."
-)
 
 
 class SessionError(Exception):
@@ -103,12 +95,17 @@ def _select_by_pop(
     """
     pre_live = pre.chamber.total_live()
     pre_blank = pre.chamber.total_blank()
+    # An inverted slot 0 is counted by its pre-flip shell, so its pop moves
+    # the other type's total.
+    counted = shell
+    if pre.chamber.inverted0:
+        counted = Shell.BLANK if shell == Shell.LIVE else Shell.LIVE
     for _weight, succ in outcomes:
         live_delta = succ.chamber.total_live() - pre_live
         blank_delta = succ.chamber.total_blank() - pre_blank
-        if shell == Shell.LIVE and live_delta == -1 and blank_delta == 0:
+        if counted == Shell.LIVE and live_delta == -1 and blank_delta == 0:
             return succ
-        if shell == Shell.BLANK and blank_delta == -1 and live_delta == 0:
+        if counted == Shell.BLANK and blank_delta == -1 and live_delta == 0:
             return succ
     raise NoMatchingOutcomeError(
         f"no branch matches an observed {shell.name} shell here — tracked "
@@ -202,13 +199,10 @@ class Session:
         # the operator cannot actually observe, the session says so and the
         # TUI suppresses `P(win)` until an observation collapses it.
         self.degraded: str | None = None
-        # Inverter flips applied to an unresolved slot 0 while degraded; an odd
-        # count means the shell observed next is the opposite of the original.
-        self._flips = 0
         # True when the load just ended on a Beer that ejected the last shell
         # while sawed: the game skips EndTurn, so the saw carries (SPEC.md §15.18).
         self.saw_carry = False
-        self._degraded_history: list[tuple[str | None, int, bool]] = []
+        self._degraded_history: list[tuple[str | None, bool]] = []
 
     # -- history / log ----------------------------------------------------
 
@@ -233,7 +227,7 @@ class Session:
         """
         prior = self.state
         self._history.append((prior, description))
-        self._degraded_history.append((self.degraded, self._flips, self.saw_carry))
+        self._degraded_history.append((self.degraded, self.saw_carry))
         self.state = new_state
         self.saw_carry = saw_carry
         if degraded is not None:
@@ -246,8 +240,6 @@ class Session:
             ) or len(new_state.chamber) < len(prior.chamber)
             if collapsed:
                 self.degraded = None
-        if self.degraded is None:
-            self._flips = 0
         self.log.append(description)
         return self.state
 
@@ -266,36 +258,13 @@ class Session:
             raise NoUndoHistoryError("undo: history is empty")
         prior_state, description = self._history.pop()
         self.state = prior_state
-        self.degraded, self._flips, self.saw_carry = self._degraded_history.pop()
+        self.degraded, self.saw_carry = self._degraded_history.pop()
         self.log.append(f'undo: reverted "{description}"')
         return self.state
 
     def recent_log(self, n: int = 5) -> tuple[str, ...]:
         """The last `n` log lines, oldest first — what the LOG panel renders."""
         return tuple(self.log[-n:])
-
-    def _collapse(self, shell: Shell | None, index: int = 0) -> GameState:
-        """The state to apply an observation of `shell` at slot `index` to.
-
-        While degraded after Inverter(s) on an unresolved slot 0, the pool still
-        counts the ORIGINAL slot-0 shell. Observing `shell` there means the
-        original was `shell` flipped once per Inverter, so that one is removed
-        from the pool and slot 0 is set to what was seen.
-        """
-        st = self.state
-        if shell is None or index or self.degraded is None or st.chamber.slots[0] is not None:
-            return st
-        flipped = Shell.BLANK if shell == Shell.LIVE else Shell.LIVE
-        original = flipped if self._flips % 2 else shell
-        try:
-            ch = st.chamber.resolve(0, original)
-        except ValueError as exc:
-            raise NoMatchingOutcomeError(
-                f"observed {shell.name} after an Inverter, but the pool has no "
-                f"original {original.name} left (desync?)"
-            ) from exc
-        slots = (shell,) + ch.slots[1:]
-        return st.with_chamber(ChamberState(slots, ch.unknown_live, ch.unknown_blank))
 
     # -- observed shell events (SPEC.md §9) ------------------------------
 
@@ -306,7 +275,7 @@ class Session:
         is always `state.turn` — SHOOT_SELF/SHOOT_OPPONENT fire from
         whichever seat is currently moving (the Dealer shoots itself too).
         """
-        pre = self._collapse(shell)
+        pre = self.state
         actor = _seat_word(pre.turn)
         target = actor if at_self else _seat_word(pre.turn.other)
         kind = ActionKind.SHOOT_SELF if at_self else ActionKind.SHOOT_OPPONENT
@@ -333,7 +302,7 @@ class Session:
         `dealer_knows` (docs/dealer-knowledge.md; the M7 brief is explicit
         about this exact case).
         """
-        pre = self._collapse(shell)
+        pre = self.state
         outcomes = apply(pre, Action(ActionKind.USE, Item.MAGNIFYING_GLASS), self.rules)
         post = _select_by_slot(pre, outcomes, 0, shell)
         actor = _seat_word(self.state.turn)
@@ -348,7 +317,7 @@ class Session:
         Resolves `chamber.slots[slot_index]` for **us only**, same rationale
         as `record_glass`.
         """
-        pre = self._collapse(shell, 0) if slot_index == 0 else self.state
+        pre = self.state
         outcomes = apply(pre, Action(ActionKind.USE, Item.BURNER_PHONE), self.rules)
         actor = _seat_word(self.state.turn)
         if slot_index is None or shell is None:
@@ -366,7 +335,7 @@ class Session:
         resolves slot 0 exactly as Glass does (SPEC.md §5.1). This is an
         input-model detail SPEC.md §9 does not settle; see SPEC.md §15.15.
         """
-        pre = self._collapse(shell)
+        pre = self.state
         outcomes = apply(pre, Action(ActionKind.USE, Item.BEER), self.rules)
         post = _select_by_pop(pre, outcomes, shell)
         actor = _seat_word(self.state.turn)
@@ -385,40 +354,15 @@ class Session:
     def record_inverter(self) -> GameState:
         """An Inverter was used (SPEC.md §5.2), by either seat.
 
-        A resolved slot 0 is a deterministic flip: `apply` returns one
-        outcome and the state advances exactly.
-
-        An **unresolved** slot 0 is a chance node whose branch nobody
-        observes — neither seat learns the shell by inverting it — so our
-        correct posterior is a mixture over both branches, and a single
-        `GameState` holds a single chamber. M7 asked the operator for the
-        pre-flip value here; they cannot know it, so the answer was a guess
-        that *fabricated* knowledge rather than merely misplacing it
-        (SPEC.md §15.16(b)). The operator settled this as option (a) of
-        `docs/decisions-pending.md` item 6: refuse the entry, and mark the
-        chamber degraded until an observation collapses it.
-
-        So this takes everything the engine knows that does *not* depend on
-        the unobserved branch — the item leaves the rack, the turn's item
-        count advances, the Dealer's view updates — and restores the
-        pre-flip chamber, which is the one chamber that commits to neither
-        branch. Slot 0's true distribution is now the pool's inverted, which
-        the chamber cannot express: that is the whole reason `degraded` is
-        set and `P(win)` is suppressed rather than merely flagged.
+        A resolved slot 0 flips exactly. An unresolved one flips unseen: the
+        engine tracks it as `ChamberState.inverted0`, so the belief stays exact
+        and the next observation of slot 0 resolves it.
         """
         actor = _seat_word(self.state.turn)
-        outcomes = apply(self.state, Action(ActionKind.USE, Item.INVERTER), self.rules)
-        if len(outcomes) == 1:
-            return self._push(outcomes[0][1], f"{actor} used INVERTER (flip)")
-        post = outcomes[0][1].with_chamber(self.state.chamber)
-        flips = self._flips + 1
-        pushed = self._push(
-            post,
-            f"{actor} used INVERTER on an unresolved shell — belief degraded",
-            degraded=DEGRADED_INVERTER,
-        )
-        self._flips = flips
-        return pushed
+        unseen = self.state.chamber.slots[0] is None
+        (_, post), = apply(self.state, Action(ActionKind.USE, Item.INVERTER), self.rules)
+        note = " (unseen shell, tracked as flipped)" if unseen else " (flip)"
+        return self._push(post, f"{actor} used INVERTER{note}")
 
     def record_expired_medicine(self, healed: bool) -> GameState:
         """Our own Expired Medicine's outcome (SPEC.md §6.1's 50/50 chance node).
@@ -593,7 +537,7 @@ class Session:
         if item is Item.BEER:
             if shell is None:
                 raise SessionError("steal: stolen BEER needs shell=")
-            pre = self._collapse(shell)
+            pre = self.state
             outcomes = apply(
                 pre, Action(ActionKind.USE, Item.ADRENALINE, item), self.rules
             )
@@ -601,23 +545,10 @@ class Session:
             return self._push(
                 post, f"{prefix} → {shell.name}", saw_carry=self._beer_carries_saw(pre)
             )
-        if item is Item.INVERTER:
-            # Same unobservable chance node as `record_inverter` — see its
-            # docstring and SPEC.md §15.16(b). Stealing the Inverter does not
-            # make its branch any more visible to the operator.
-            post = outcomes[0][1].with_chamber(self.state.chamber)
-            flips = self._flips + 1
-            pushed = self._push(
-                post,
-                f"{prefix} on an unresolved shell — belief degraded",
-                degraded=DEGRADED_INVERTER,
-            )
-            self._flips = flips
-            return pushed
         if item is Item.MAGNIFYING_GLASS:
             if shell is None:
                 raise SessionError("steal: stolen MAGNIFYING_GLASS needs shell=")
-            pre = self._collapse(shell)
+            pre = self.state
             outcomes = apply(
                 pre, Action(ActionKind.USE, Item.ADRENALINE, item), self.rules
             )
@@ -626,7 +557,7 @@ class Session:
         if item is Item.BURNER_PHONE:
             if shell is None or phone_slot is None:
                 raise SessionError("steal: stolen BURNER_PHONE needs shell= and phone_slot=")
-            pre = self._collapse(shell, phone_slot)
+            pre = self.state
             outcomes = apply(
                 pre, Action(ActionKind.USE, Item.ADRENALINE, item), self.rules
             )

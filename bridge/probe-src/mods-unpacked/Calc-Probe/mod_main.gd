@@ -18,6 +18,7 @@ var _out := PackedByteArray()
 var _retry_at := 0
 var _seq := 0
 var _dropped := 0
+var _mid_line := false   # the last partial send ended inside a line
 var _hello_sent := false
 var _round_seen := false
 var _debug := OS.get_environment("BR_BRIDGE_DEBUG") == "1"
@@ -64,6 +65,7 @@ func _process(_delta: float) -> void:
 	elif st == StreamPeerTCP.STATUS_NONE or st == StreamPeerTCP.STATUS_ERROR:
 		_up = false
 		_out.clear()
+		_mid_line = false
 		if now >= _retry_at:
 			_retry_at = now + 2000
 			_peer.disconnect_from_host()
@@ -78,7 +80,9 @@ func _pump(now: int) -> void:
 			_hello(rm)
 	if _out.size() > 0:
 		var r := _peer.put_partial_data(_out)
-		if r[0] == OK and r[1] > 0: _out = _out.slice(r[1])
+		if r[0] == OK and r[1] > 0:
+			_mid_line = _out[r[1] - 1] != 10
+			_out = _out.slice(r[1])
 	if _peer.get_available_bytes() > 0:   # hello_ack etc.: only look for an unknown-hash warning
 		for l in _peer.get_utf8_string(_peer.get_available_bytes()).split("\n", false):
 			var m = JSON.parse_string(l)
@@ -95,7 +99,9 @@ func _send(ev: String, d: Dictionary = {}) -> void:
 	var line := JSON.stringify(d)
 	if _debug: print("[bridge] ", line)
 	if _out.size() > OUT_CAP:
-		_out.clear()
+		# keep the rest of a line already half sent, or the calc reads a cut-off line
+		var nl := _out.find(10) if _mid_line else -1
+		_out = _out.slice(0, nl + 1) if nl >= 0 else PackedByteArray()
 		_dropped += 1
 	_out.append_array((line + "\n").to_utf8_buffer())
 

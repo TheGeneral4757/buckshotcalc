@@ -380,23 +380,34 @@ pool.** This single mechanism covers every information item:
 
 ### 5.2 The Inverter — the subtle case
 
-Inverting an **unresolved** shell is a chance node, not a deterministic flip:
+`VERIFIED` (`ItemInteraction.gd:165-170`, `DealerIntelligence.gd:195-200`): the
+Inverter flips `sequenceArray[0]` and shows nothing. **Nobody learns a shell by
+inverting it.** Inverting an already-resolved shell is a plain flip with no
+pool change. Inverting an **unresolved** shell is an *unseen* flip:
 
 ```
-with p = unknown_live / total:   slot 0 was LIVE  -> becomes BLANK, unknown_live  -= 1
-otherwise:                       slot 0 was BLANK -> becomes LIVE,  unknown_blank -= 1
+ChamberState.inverted0 = not inverted0     # no chance node, pool untouched
+p_live(slot 0)         = unknown_blank / total
+see X at slot 0        -> slot 0 = X, the pool loses one not-X (the original)
+two Inverters          -> inverted0 back to False: they cancel
 ```
 
-Either branch leaves slot 0 **resolved** and shrinks the pool — structurally
-identical to a reveal. Inverting an already-resolved shell is a plain flip with
-no pool change.
+The pool keeps counting slot 0's *original* shell, which is still exchangeable
+with every other unresolved slot, so the belief is exact with one bit.
 
-**This is why a counts-only model is insufficient.** Inverting genuinely changes
-the probability of *every remaining shell*, because it consumes one shell of a
-now-known type out of the pool. An implementation that tracks only
-`(live, blank)` counts cannot express this and will produce wrong numbers
-whenever an inverter is in play. This is the single most likely place for a
-subtly incorrect implementation.
+**This is why a counts-only model is insufficient.** After an unseen flip the
+chambered shell and the rest of the chamber are correlated (1L1B inverted means
+both shells match), which `(live, blank)` counts cannot express.
+
+> **Corrected 2026-10-26.** Earlier drafts made this a chance node that
+> *resolved* slot 0 for the inverting seat. That handed the player the shell's
+> value for free: two Inverters in a row acted as a Magnifying Glass, and
+> Inverter lines read up to 33 points too high (0.6667 -> 1.0000 at 1 HP each).
+
+At a Dealer node an `inverted0` slot 0 is branched before the Dealer acts, like
+the lazy branch of `docs/dealer-knowledge.md`: the Dealer counts the true
+shells (`FigureOutShell`, `DealerIntelligence.gd:282-303`), and its turn always
+ends by firing or ejecting slot 0 in front of us, so nothing is fused.
 
 ### 5.3 Full game state
 
@@ -1153,6 +1164,10 @@ change.
    game-rule question — the rules are clear — so neither is a `rules.toml`
    edit.*
 
+   **(b) is superseded (2026-10-26)** by §5.2's `inverted0` bit, which
+   represents this posterior exactly: `Session` no longer degrades on an
+   Inverter. The history below is kept for the record.
+
    **(b) is now settled** as option (a) of `docs/decisions-pending.md` item
    6: the entry is refused rather than guessed. `Session` keeps the pre-flip
    chamber — the one chamber that commits to neither branch — spends the
@@ -1310,7 +1325,11 @@ change.
     coinflip. *Impact: small; Double or Nothing, Dealer holds Adrenaline, the
     player holds a saw, the Dealer holds none.*
 23. **Dealer knowledge after an Inverter on a shell it knew by counting** —
-    `ASSUMED`. The Dealer's *own* Inverter fires only on a shell it knows is
+    **Answered 2026-10-26, `VERIFIED`:** `FigureOutShell`
+    (`DealerIntelligence.gd:282-303`) counts the *true* `sequenceArray`, so the
+    Dealer sees the effect of the player's Inverter in its count. The engine
+    branches an `inverted0` slot 0 before the Dealer acts (§5.2), which gives
+    it exactly those true counts. Original question, `ASSUMED`: The Dealer's *own* Inverter fires only on a shell it knows is
     blank, so `dealer.py` records slot 0 in `dealer_knows` after it (fixed
     2026-10-25; before, a count-only belief was lost on the flip and the
     Dealer shot itself with its own live shell). Open: when the **player**

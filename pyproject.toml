@@ -9,21 +9,25 @@ description = "Exact game-tree decision assistant for Buckshot Roulette"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
-authors = [{ name = "thestrongest" }]
-dependencies = [
+authors = [{ name = "James Thiessen" }]
+dependencies = []  # the solver is pure stdlib; the TUI is the [tui] extra
+
+[project.optional-dependencies]
+tui = [
     "textual>=0.80",
     "rich>=13.7",
 ]
-
-[project.optional-dependencies]
 dev = [
+    "textual>=0.80",
+    "rich>=13.7",
     "pytest>=8.0",
     "pytest-cov>=5.0",
     "ruff>=0.6",
 ]
 
 [project.scripts]
-buckshotcalc = "buckshotcalc.tui.app:main"
+buckshotcalc = "buckshotcalc.cli:main"
+buckshotcalc-tui = "buckshotcalc.tui.app:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["buckshotcalc"]

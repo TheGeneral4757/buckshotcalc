@@ -297,9 +297,12 @@ def _alt_bars(vm, w: int = SIDE_W) -> list[Ln]:
     for i, c in enumerate(res.children[:4]):
         v = c.value * 100
         top = i == 0
+        dies = analysis.dies_for(vm.state, c.action, vm.rules, vm.seat)
         ln = Ln().t(("▸ " if top else "  ") + short_action(c.action).ljust(14)[:14] + " ",
                     "acc" if top else "fg")
-        ln.t(anim.eighth_bar(c.value, 8), "acc" if top else "dim")
+        # the bar gives way to the death chance: the row has no room for both at 40 columns
+        ln.t(analysis.dies_text(dies).ljust(8) if dies > 0 else anim.eighth_bar(c.value, 8),
+             "acc" if top else "dim")
         ln.t(" " + f"{v:.1f}".rjust(5), "acc" if top else "fg")
         if not top:
             gap = v - best

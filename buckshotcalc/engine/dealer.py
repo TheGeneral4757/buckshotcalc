@@ -617,7 +617,10 @@ def dealer_step(
     if state.chamber.is_empty:
         raise ValueError("dealer_step: chamber is empty; caller must handle reload (SPEC.md §7.4)")
 
-    if 0 in state.dealer_knows and state.chamber.slots[0] is None:
+    # An unseen Inverter flip (`inverted0`) branches here too: the Dealer counts
+    # the true shells (FigureOutShell, DealerIntelligence.gd:282-303), and its
+    # turn always ends by firing or ejecting slot 0 in front of us.
+    if (0 in state.dealer_knows or state.chamber.inverted0) and state.chamber.slots[0] is None:
         chamber = state.chamber
         p_live = chamber.p_live()
         branches: list[DealerBranch] = []

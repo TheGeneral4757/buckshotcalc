@@ -470,30 +470,24 @@ def _set_slot0(
 
 
 def _use_inverter(state: GameState) -> tuple[Outcome, ...]:
-    """SPEC.md §5.2: chance node on an unresolved slot 0, plain flip otherwise."""
+    """SPEC.md §5.2: a plain flip of a resolved slot 0, an unseen flip of an unresolved one.
+
+    VERIFIED (ItemInteraction.gd:165-170): the game flips `sequenceArray[0]` and
+    shows nothing, so inverting an unresolved shell reveals nothing either. It
+    toggles `inverted0` rather than branching: branching would hand the
+    inverting seat the shell's value for free, two Inverters in a row would be
+    a Magnifying Glass, and every line through it would read too high.
+    """
     chamber = state.chamber
     if chamber.slots[0] is not None:
         # Already resolved: plain flip, no pool change.
         flipped = Shell.BLANK if chamber.slots[0] == Shell.LIVE else Shell.LIVE
         new_chamber = _set_slot0(chamber, flipped, chamber.unknown_live, chamber.unknown_blank)
         return ((1.0, state.with_chamber(new_chamber)),)
-
-    total = chamber.unknown_live + chamber.unknown_blank
-    p_live = chamber.unknown_live / total
-    outcomes: list[Outcome] = []
-    if p_live > 0.0:
-        # slot 0 was LIVE -> becomes BLANK, unknown_live -= 1
-        new_chamber = _set_slot0(
-            chamber, Shell.BLANK, chamber.unknown_live - 1, chamber.unknown_blank
-        )
-        outcomes.append((p_live, state.with_chamber(new_chamber)))
-    if p_live < 1.0:
-        # slot 0 was BLANK -> becomes LIVE, unknown_blank -= 1
-        new_chamber = _set_slot0(
-            chamber, Shell.LIVE, chamber.unknown_live, chamber.unknown_blank - 1
-        )
-        outcomes.append((1.0 - p_live, state.with_chamber(new_chamber)))
-    return tuple(outcomes)
+    new_chamber = ChamberState(
+        chamber.slots, chamber.unknown_live, chamber.unknown_blank, not chamber.inverted0
+    )
+    return ((1.0, state.with_chamber(new_chamber)),)
 
 
 def _use_expired_medicine(state: GameState, rules: Rules) -> tuple[Outcome, ...]:

@@ -1,7 +1,11 @@
 # BuckshotCalc
 
-An exact expectimax solver for Buckshot Roulette, with a live TUI.
+An exact expectimax solver for Buckshot Roulette, with an optional live TUI.
 MIT licensed.
+
+> **Unmaintained, AI-written, use at your own risk.** All of this code was written
+> by AI (Claude Code) under the direction of James Thiessen, and the repo is
+> published as-is. It may not be maintained. See [Notices](#notices).
 
 A real-time decision assistant for **Buckshot Roulette**. Feed it what happens at
 the table; it returns the play with the highest probability of winning the round,
@@ -15,21 +19,26 @@ you.
 
 ## Install
 
-Python ≥ 3.11.
+Python >= 3.11. The solver itself has **no dependencies**; the TUI is optional.
 
-```bash
-pip install buckshotcalc-1.0.0.dev0-py3-none-any.whl   # from the Releases page
-buckshotcalc                                            # launch the TUI
-```
-
-Or from source:
+| You want | Install | Run |
+| --- | --- | --- |
+| Just the calculator (no TUI, stdlib only) | `pip install .` | `buckshotcalc --live 3 --blank 2 --hp 4 4 --max-hp 4 --items beer=1` |
+| Calculator as a library | `pip install .` | `from buckshotcalc.engine.solver import Solver` |
+| Calculator and TUI | `pip install ".[tui]"` | `buckshotcalc-tui` |
 
 ```bash
 git clone https://github.com/TheGeneral4757/buckshotcalc
 cd buckshotcalc
-python -m venv .venv && .venv/bin/pip install -e ".[dev]"
-.venv/bin/python -m buckshotcalc.tui.app
+python -m venv .venv && .venv/bin/pip install ".[tui]"   # or "." for calc-only
+.venv/bin/buckshotcalc-tui                                 # the TUI
+.venv/bin/buckshotcalc --help                              # the headless calc
 ```
+
+Calc-only works by simply not installing the `[tui]` extra: `buckshotcalc/engine/`
+and `buckshotcalc/sim/` import only the standard library. If you already have the
+TUI installed, you can delete `buckshotcalc/tui/` and nothing else breaks.
+Contributors use `pip install -e ".[dev]"`.
 
 **First run needs a reload table.** The solver's `V_reload` fixed point is a
 one-time precompute; until it exists the TUI shows a yellow
@@ -118,7 +127,11 @@ run with `BUCKSHOTCALC_RELOAD_WORKERS`.
 
 **Editing `rules.toml` invalidates the cached table** and re-rolls its
 item-draw sample — the next run rebuilds from scratch. See
-[`docs/decisions-pending.md`](docs/decisions-pending.md) item 1.
+[`docs/decisions-pending.md`](docs/decisions-pending.md) item 1. **So does a code
+change to the engine** (`state`, `rules`, `actions`, `dealer`, `memo_key`, `solver`):
+the cache name carries a hash of that code, ignoring comments and docstrings. A stale
+table is never loaded; `./start.sh` says the table is missing and `./start.sh --build`
+(or `ctrl+t` in the calc) remakes it.
 
 ## Design in one paragraph
 
@@ -144,25 +157,27 @@ Python ≥3.11 · [Textual](https://textual.textualize.io/) TUI · stdlib `tomll
 
 ## Contributing
 
-Start at [`SPEC.md` §0.1](SPEC.md), which states the rules the codebase is
-built on. The short version:
+Short version: **issues and pull requests may go unanswered.** Forks are welcome.
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-- Do not invent game rules. If it isn't in SPEC §3, it isn't established —
-  add an open question to §15 instead.
-- Do not hardcode anything that lives in `rules.toml`.
-- `engine/` and `sim/` are pure stdlib; third-party deps live only in `tui/`.
-- Never leak the player's knowledge into the Dealer's decisions. Read
-  [`docs/dealer-knowledge.md`](docs/dealer-knowledge.md) before touching
-  `dealer.py` or the chance-node logic in `solver.py`.
-- Correctness is verified two ways (SPEC §12), and neither is optional — a
-  wrong solver looks exactly as confident as a correct one.
+## Notices
 
-```bash
-.venv/bin/pytest -q -m "not slow"   # the regression net
-.venv/bin/pytest -q -m slow         # Monte Carlo + fixed-point acceptance
-.venv/bin/ruff check buckshotcalc tests
-```
+- **AI authorship** (details in [AI-DISCLOSURE.md](AI-DISCLOSURE.md)). All code, tests, docs and the game-rules analysis in this
+  repo were produced by AI (Anthropic's Claude, via Claude Code), prompted,
+  directed and reviewed at a high level by James Thiessen. Nothing was
+  written line by line by a human. Treat it like any unaudited code: read it
+  before you trust it. The test suite and Monte Carlo checks (SPEC.md section 12)
+  are the evidence of correctness, not human review.
+- **No warranty, no support.** MIT licensed, provided "as is". The author may not
+  maintain this repo.
+- **Not affiliated.** Buckshot Roulette is by Mike Klubnika. This is an
+  unofficial fan tool with no connection to the game's developer or publisher.
+  Rules in `rules.toml` come from observing the game and may be wrong or go stale
+  after a game update.
+- **Game bridge.** `bridge/` and `start.sh` install a mod loader and a mod into
+  your game folder. Optional, use at your own risk, and read `bridge/README.md`
+  first. Don't use it in a way that breaks the game's terms of service.
 
 ---
 
-*MIT licensed — see [LICENSE](LICENSE).*
+*MIT licensed, (c) 2026 James Thiessen. See [LICENSE](LICENSE).*

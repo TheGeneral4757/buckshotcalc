@@ -845,3 +845,17 @@ def test_low_own_health_recolours_every_border_and_names_it_in_the_banner():
     live = Color.parse(theme.LIVE).name
     assert warn in borders(low) and live not in borders(low)
     assert borders(crit) == {live}
+
+
+def test_alternatives_show_death_chance_only_when_above_zero():
+    risky = _state(2, 3, hp=(1, 3))
+    safe = _state(2, 3, hp=(3, 3))
+    texts = []
+    for s in (risky, safe):
+        vm = DashboardViewModel(
+            state=s, result=_solver().evaluate(s), solving=False,
+            reload_table_missing=False, rules=RULES,
+        )
+        texts.append(_render_text(vm))
+    assert "dies 40%" in texts[0]
+    assert "dies" not in texts[1]
