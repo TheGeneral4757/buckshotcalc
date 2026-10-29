@@ -81,7 +81,7 @@ Details: [`bridge/README.md`](bridge/README.md), contract: [`docs/live-bridge.md
 
 ## Building the reload table, and running a simulation
 
-The reload fixed point  is the expensive part. Build it once —
+The reload fixed point is the expensive part. Build it once —
 it is cached to disk under `~/.cache/buckshotcalc/`, keyed by the rules
 fingerprint, so this is paid per `rules.toml`, not per run:
 
