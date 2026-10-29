@@ -158,6 +158,20 @@ Python ≥3.11 · [Textual](https://textual.textualize.io/) TUI · stdlib `tomll
 Short version: **issues and pull requests may go unanswered.** Forks are welcome.
 See [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Credits
+
+- **Mike Klubnika**, creator of [Buckshot Roulette](https://store.steampowered.com/app/2835570/Buckshot_Roulette/).
+  The game, its rules and its Dealer are his work; this is an unofficial fan tool.
+- **[thecatontheceiling/buckshotroulette](https://github.com/thecatontheceiling/buckshotroulette)**,
+  a community decompilation of the game's GDScript. The rules in `rules.toml` and
+  the Dealer policy were checked against it.
+- **[Bytestorm5/Buckshot-Roulette-Python](https://github.com/Bytestorm5/Buckshot-Roulette-Python)**,
+  a Python implementation of the game, used as a reference.
+- **[MSLaFaver/BRMLNeo](https://github.com/MSLaFaver/BRMLNeo)**, the mod loader the
+  optional live bridge relies on.
+
+Thanks to all of them. Any mistakes in this repo are ours, not theirs.
+
 ## Notices
 
 - **AI authorship** (details in [AI-DISCLOSURE.md](AI-DISCLOSURE.md)). All code, tests, docs and the game-rules analysis in this
