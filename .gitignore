@@ -19,6 +19,7 @@ temp/
 # local-only: not published with the public repo
 .claude/
 CLAUDE.md
+SPEC.md
 .code-review-graph/
 .idea/
 

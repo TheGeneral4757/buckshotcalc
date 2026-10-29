@@ -13,9 +13,9 @@ something, a fork is faster than waiting on a review.
 
 - Bug reports: include the position (HP, shells, items), what the calc
   recommended, and what you expected. A failing test is the best report.
-- Read [`SPEC.md` section 0.1](SPEC.md) first. Key rules:
-  - Do not invent game rules. If it isn't in SPEC section 3, add an open question
-    to section 15 instead.
+- Key rules (the private design spec is not published):
+  - Do not invent game rules. If it isn't established, note it as an open question
+    in `docs/decisions-pending.md` instead.
   - Do not hardcode anything that lives in `rules.toml`.
   - `engine/` and `sim/` are pure stdlib. Third-party deps live only in `tui/`.
   - Never leak the player's knowledge into the Dealer's decisions

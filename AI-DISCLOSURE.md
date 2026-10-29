@@ -9,7 +9,7 @@ What that means for you:
 
 - It has not had independent human code review. Verify before relying on it.
 - Correctness evidence is the automated test suite and the Monte Carlo agreement
-  check described in SPEC.md section 12, not human audit.
+  check in `sim/montecarlo.py`, not human audit.
 - Game rules were inferred from the game's observed behaviour and may be wrong
   (see the confidence levels in `buckshotcalc/rules.toml`).
 

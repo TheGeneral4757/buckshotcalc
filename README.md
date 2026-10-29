@@ -49,14 +49,12 @@ See below.
 
 v1 is feature-complete: solver, Dealer policy, TUI, Monte Carlo harness,
 agreement corpus, item-value tables, and a live bridge from the game. The
-full-scale acceptance run (SPEC.md §12.1) passes in both modes (worst error
+full-scale acceptance run (100 positions vs Monte Carlo) passes in both modes (worst error
 0.0031 against a 0.01 gate, 100 positions x 100k trials). Rules were
 re-audited against the game's code on 2026-10-25. Open engineering
 decisions are tracked in
 [`docs/decisions-pending.md`](docs/decisions-pending.md).
 
-- [`SPEC.md`](SPEC.md) — full engineering specification, including the
-  §0.1 non-negotiables any contributor should read first.
 - [`rules.toml`](buckshotcalc/rules.toml) — authoritative game constants, each
   with a confidence level. The solver is only as correct as this file.
 
@@ -83,7 +81,7 @@ Details: [`bridge/README.md`](bridge/README.md), contract: [`docs/live-bridge.md
 
 ## Building the reload table, and running a simulation
 
-The reload fixed point (SPEC.md §7.4) is the expensive part. Build it once —
+The reload fixed point  is the expensive part. Build it once —
 it is cached to disk under `~/.cache/buckshotcalc/`, keyed by the rules
 fingerprint, so this is paid per `rules.toml`, not per run:
 
@@ -166,7 +164,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
   repo were produced by AI (Anthropic's Claude, via Claude Code), prompted,
   directed and reviewed at a high level by James Thiessen. Nothing was
   written line by line by a human. Treat it like any unaudited code: read it
-  before you trust it. The test suite and Monte Carlo checks (SPEC.md section 12)
+  before you trust it. The test suite and Monte Carlo checks (see `sim/montecarlo.py`)
   are the evidence of correctness, not human review.
 - **No warranty, no support.** MIT licensed, provided "as is". The author may not
   maintain this repo.
