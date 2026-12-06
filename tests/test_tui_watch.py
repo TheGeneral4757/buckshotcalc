@@ -533,10 +533,12 @@ def test_big_number_only_when_the_terminal_has_room():
         return console.export_text()
 
     roomy, tight = shown(200, 50).splitlines(), shown(200, 30).splitlines()
-    digits = lambda rows: sum("██████" in r for r in rows[:22])  # noqa: E731
+    # the hero is the left 118 columns at 200 wide; the move bars in the side column also use blocks
+    digits = lambda rows: sum("██████" in r[:118] for r in rows[:22])  # noqa: E731
     assert digits(roomy) >= 4 and digits(tight) == 0
     top = next(i for i, r in enumerate(roomy) if "BUCKSHOTCALC" in r)
-    assert top == (50 - len(_plain(vm, fr, big=True))) // 2  # centred
+    k = next(k for k in (4, 3, 2) if len(_plain(vm, fr, w=200, big=k, h=50)) <= 50)
+    assert top == (50 - len(_plain(vm, fr, w=200, big=k, h=50))) // 2  # centred
     assert next(i for i, r in enumerate(tight) if "BUCKSHOTCALC" in r) == 0  # no spare rows
 
 
@@ -605,3 +607,24 @@ def test_watch_alternatives_show_death_chance():
     console = Console(width=200, no_color=True, force_terminal=False, record=True)
     console.print(render_watch(vm, settings.Settings(pulse=False)))
     assert "dies 40%" in console.export_text()
+
+
+def test_view_grows_with_the_terminal_and_stops_at_wide_max():
+    vm, fr = _states()["player"]
+    for width in (100, 140, 200):
+        rows = _plain(vm, fr, w=width)
+        assert {len(r) for r in rows} == {width}
+    assert watch.geo_for(300).w == watch.WIDE_MAX
+    assert watch.geo_for(99).w == watch.NARROW_W
+    g = watch.geo_for(200, 60)
+    assert g.hero_w + 2 + g.side_w == 200 and g.alts > 4 and g.events > 3
+    assert watch.geo_for(100) == watch.Geo()  # the original layout, unchanged
+    wide, tall = _plain(vm, fr, w=200), _plain(vm, fr, w=200, h=60)
+    assert len(tall) >= len(wide)
+
+
+def test_wide_layouts_keep_every_state_the_same_width():
+    for name, (vm, fr) in _states().items():
+        for width, big in ((140, 2), (200, 3), (200, 4)):
+            rows = _plain(vm, fr, w=width, big=big, h=70)
+            assert {len(r) for r in rows} == {width}, (name, width, big)

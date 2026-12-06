@@ -38,7 +38,40 @@ HERO_W = 58
 SIDE_W = 40
 SIDE_H = 21  # fixed top block: other moves 5 + this round 3 + plan 7 + gap 1 + racks 4 + gaps
 HERO_H = 12  # the narrow layout's fixed hero block (the recap card, 15, grows it once at round end)
-BIG_EXTRA = 5  # rows the 2x win-% numeral adds to the hero
+BIG_EXTRA = 5  # rows the 2x win-% numeral adds to the hero (5 more for each step after)
+WIDE_MAX = 240  # the view stops growing here; a wider terminal just centres it
+TALL_ROWS = 50  # at this many rows or more the side column and event feed show more
+MAX_SCALE = 4  # largest win-% numeral multiplier
+
+
+@dataclass(frozen=True, slots=True)
+class Geo:
+    """Grid sizes for one render. `geo_for(W)` and `geo_for(NARROW_W)` are the original layout."""
+
+    w: int = W
+    hero_w: int = HERO_W
+    side_w: int = SIDE_W
+    side_h: int = SIDE_H
+    alts: int = 4  # other-move rows
+    plan: int = 7  # plan-tree rows, heading included
+    events: int = 3  # event feed rows
+
+
+_GEO = Geo()
+
+
+def geo_for(width: int, height: int | None = None) -> Geo:
+    """Pick the layout for a terminal `width` x `height` (None: unknown, so no extra rows).
+
+    Below W the side column stacks (80 wide). From W up the view grows with the terminal,
+    hero taking 60% of the added columns, and from TALL_ROWS rows it lists more moves, plan
+    steps and events. W wide and short is exactly the original layout."""
+    if width < W:
+        return Geo(NARROW_W)
+    w = min(width, WIDE_MAX)
+    hero_w = HERO_W + (w - W) * 6 // 10
+    alts, plan, events = (6, 10, 5) if height is not None and height >= TALL_ROWS else (4, 7, 3)
+    return Geo(w, hero_w, w - 2 - hero_w, SIDE_H + (alts - 4) + (plan - 7), alts, plan, events)
 _SPARK = "▁▂▃▄▅▆▇█"
 
 ITEM_TAG: dict[Item, tuple[str, str]] = {
@@ -288,20 +321,22 @@ def _live_role(word: str) -> str:
     return "fg"
 
 
-def _alt_bars(vm, w: int = SIDE_W) -> list[Ln]:
+def _alt_bars(vm, w: int = SIDE_W, n: int = 4) -> list[Ln]:
     res = vm.result
     if res is None or not res.children or _withheld(vm):
         return []
     best = res.children[0].value * 100
     out = []
-    for i, c in enumerate(res.children[:4]):
+    extra = max(0, w - SIDE_W)
+    lw, bw = 14 + extra // 4, 8 + extra // 2  # label and bar grow with the column
+    for i, c in enumerate(res.children[:n]):
         v = c.value * 100
         top = i == 0
         dies = analysis.dies_for(vm.state, c.action, vm.rules, vm.seat)
-        ln = Ln().t(("▸ " if top else "  ") + short_action(c.action).ljust(14)[:14] + " ",
+        ln = Ln().t(("▸ " if top else "  ") + short_action(c.action).ljust(lw)[:lw] + " ",
                     "acc" if top else "fg")
         # the bar gives way to the death chance: the row has no room for both at 40 columns
-        ln.t(analysis.dies_text(dies).ljust(8) if dies > 0 else anim.eighth_bar(c.value, 8),
+        ln.t(analysis.dies_text(dies).ljust(bw) if dies > 0 else anim.eighth_bar(c.value, bw),
              "acc" if top else "dim")
         ln.t(" " + f"{v:.1f}".rjust(5), "acc" if top else "fg")
         if not top:
@@ -344,7 +379,7 @@ def _chain_ln(parts: list[str], ended: bool) -> Ln:
     return ln
 
 
-def plan_lines(plan, limit: int = 7) -> list[Ln]:
+def plan_lines(plan, limit: int = 7, w: int = SIDE_W) -> list[Ln]:
     if plan is None or plan.action is None:
         return []
     out = [L("plan", "dim")]
@@ -371,7 +406,7 @@ def plan_lines(plan, limit: int = 7) -> list[Ln]:
                 emit(c, indent + ("  " if conn == "└" else "│ "), lab)
 
     emit(plan, "", None)
-    return [ln.clip(SIDE_W) for ln in out[:limit]]
+    return [ln.clip(w) for ln in out[:limit]]
 
 
 # -- racks ---------------------------------------------------------------------
@@ -394,7 +429,7 @@ def _pips(hp: int, max_hp: int, st: Settings, fr: WatchFrames, seat: int) -> Ln:
     return ln
 
 
-def _rack(vm, st, fr, seat: Player, label: str) -> list[Ln]:
+def _rack(vm, st, fr, seat: Player, label: str, w: int = SIDE_W) -> list[Ln]:
     state = vm.state
     hp = state.hp[seat.value]
     head = Ln().t(label + " ", "dim")
@@ -412,19 +447,19 @@ def _rack(vm, st, fr, seat: Player, label: str) -> list[Ln]:
     cur = head
     for tok in tokens:
         sep = 2
-        if cur.n + sep + tok.n > SIDE_W:
+        if cur.n + sep + tok.n > w:
             cur = Ln().sp(4)
             lines.append(cur)
             sep = 0
         cur.sp(sep)
         cur.c.extend(tok.c)
-    return [ln.clip(SIDE_W) for ln in lines]
+    return [ln.clip(w) for ln in lines]
 
 
-def _right(vm, st, fr) -> list[Ln]:
+def _right(vm, st, fr, g: Geo = _GEO) -> list[Ln]:
     out: list[Ln] = []
     if vm.state.winner() is None:  # the recap card already says what a finished round was
-        alts = _alt_bars(vm)
+        alts = _alt_bars(vm, g.side_w, g.alts)
         out.append(L("other moves" if alts or vm.state.turn is vm.seat else "dealer's turn", "dim"))
         if alts:
             out.extend(alts)
@@ -435,16 +470,18 @@ def _right(vm, st, fr) -> list[Ln]:
         out.append(L("this round", "dim"))
         h = fr.history
         if h:
-            out.append(Ln().t(spark(h[-16:]), "good").t(f"  {h[0]:.0f}% → {h[-1]:.0f}%", "fg"))
+            n = 16 + (g.side_w - SIDE_W) // 2
+            out.append(Ln().t(spark(h[-n:]), "good").t(f"  {h[0]:.0f}% → {h[-1]:.0f}%", "fg"))
         else:
             out.append(L("-", "dim"))
-        plan = plan_lines(vm.plan) if vm.state.turn is vm.seat and not _withheld(vm) else []
+        mine = vm.state.turn is vm.seat and not _withheld(vm)
+        plan = plan_lines(vm.plan, g.plan, g.side_w) if mine else []
         if plan:
             out.append(Ln())
             out.extend(plan)
         out.append(Ln())
-    out.extend(_rack(vm, st, fr, vm.seat, "you"))
-    out.extend(_rack(vm, st, fr, vm.seat.other, "dlr"))
+    out.extend(_rack(vm, st, fr, vm.seat, "you", g.side_w))
+    out.extend(_rack(vm, st, fr, vm.seat.other, "dlr", g.side_w))
     return out
 
 
@@ -503,16 +540,19 @@ def _tint(lines: list[Ln], role: str) -> None:
         ln.c = [(ch, role if r in ("dim", "fr", "dfr") else r) for ch, r in ln.c]
 
 
-def _double(rows: list[tuple[str, str]], iw: int) -> list[tuple[str, str]]:
-    """2x numeral: every cell twice across and every row twice down (falls back if too wide)."""
-    wide = [("".join(c * 2 for c in r), role) for r, role in rows]
+def _scale(rows: list[tuple[str, str]], k: int, iw: int) -> list[tuple[str, str]]:
+    """kx numeral: every cell k times across and every row k times down (falls back if too wide)."""
+    wide = [("".join(c * k for c in r), role) for r, role in rows]
     if any(len(r) > iw for r, _ in wide):
         return rows
-    return [x for x in wide for _ in (0, 1)]
+    return [x for x in wide for _ in range(k)]
 
 
-def _hero(vm, st: Settings, fr: WatchFrames, big: bool = False) -> list[Ln]:
-    w = HERO_W
+def _double(rows: list[tuple[str, str]], iw: int) -> list[tuple[str, str]]:
+    return _scale(rows, 2, iw)
+
+
+def _hero(vm, st: Settings, fr: WatchFrames, big: bool | int = False, w: int = HERO_W) -> list[Ln]:
     iw = w - 4
     state = vm.state
     hp = state.hp[vm.seat.value]
@@ -530,8 +570,8 @@ def _hero(vm, st: Settings, fr: WatchFrames, big: bool = False) -> list[Ln]:
     tint = _tint_role(vm, st, fr)
     if tint is not None:  # D1; a stale (thinking) number stays dim
         rows = [(r, tint if role in ("acc", "fg") else role) for r, role in rows]
-    if big:
-        rows = _double(rows, iw)
+    if big:  # True is the old 2x; an int is the multiplier
+        rows = _scale(rows, 2 if big is True else big, iw)
 
     inner = [Ln().ctr(iw)]
     for r, role in rows:
@@ -590,7 +630,7 @@ def _forecast_text(vm) -> str:
     return "likely: " + " · ".join(f"{r.label} {r.probability * 100:.0f}%" for r in vm.forecast[:3])
 
 
-def _recap(vm, st: Settings, fr: WatchFrames) -> list[Ln]:
+def _recap(vm, st: Settings, fr: WatchFrames, w: int = HERO_W) -> list[Ln]:
     won = vm.state.winner() is vm.seat
     rows = vm.recap
     followed = sum(r.followed for r in rows)
@@ -613,14 +653,14 @@ def _recap(vm, st: Settings, fr: WatchFrames) -> list[Ln]:
         vals.append(100.0 if won else 0.0)
         inner += [Ln(), Ln().t(spark(vals), "good").t(
             f"  {vals[0]:.0f}% → {'won' if won else 'lost'}", "dim")]
-    return frame(inner, HERO_W, L("recap", "dim"), "fr", hp=vm.state.hp[vm.seat.value], st=st,
+    return frame(inner, w, L("recap", "dim"), "fr", hp=vm.state.hp[vm.seat.value], st=st,
                  static_t=fr.static_t if vm.state.hp[vm.seat.value] == 1 else None)
 
 
 # -- bottom of the screen ------------------------------------------------------
 
 
-def _shell_rows(vm, st: Settings, fr: WatchFrames) -> list[Ln]:
+def _shell_rows(vm, st: Settings, fr: WatchFrames, w: int = W) -> list[Ln]:
     slots = list(analysis.slot_probabilities(vm.state))
     cells: list[tuple[str, str, str]] = []  # (glyph, label, role)
     blank_glyph = "▐·▌" if st.palette == "green" else "▐░▌"
@@ -637,20 +677,21 @@ def _shell_rows(vm, st: Settings, fr: WatchFrames) -> list[Ln]:
         else:
             cells.append(("▐?▌", f"{s.p_live * 100:.0f}%", "dim"))
     a, b = Ln(), Ln()
+    pitch = 6 + max(0, w - W) // 40  # shell spacing grows a little with the view
     for glyph, label, role in cells:
-        a.t(glyph, role).sp(3)
-        b.t(label.ljust(6)[:6], role)
+        a.t(glyph, role).sp(pitch - 3)
+        b.t(label.ljust(pitch)[:pitch], role)
     out = [a.lead(2), b.lead(2)]
     if cells:
-        out.append(L("▲ in the gun", "dim").lead(2 + (6 if lead is not None else 0)))
-    out.append(_counts_bar(vm, st, fr).lead(2))
+        out.append(L("▲ in the gun", "dim").lead(2 + (pitch if lead is not None else 0)))
+    out.append(_counts_bar(vm, st, fr, w).lead(2))
     return out
 
 
-def _counts_bar(vm, st: Settings, fr: WatchFrames) -> Ln:
+def _counts_bar(vm, st: Settings, fr: WatchFrames, w: int = W) -> Ln:
     summ = analysis.chamber_summary(vm.state)
     live, blank = summ.total_live, summ.total_blank
-    bw = 14
+    bw = 14 + max(0, w - W) // 4
     frac = fr.shells.live_frac if fr.shells is not None else live / max(1, live + blank)
     lw = round(frac * bw)
     ln = Ln().t("live ", "dim").t("█" * lw, "live").t("░" * (bw - lw), "blank")
@@ -700,9 +741,9 @@ _FOOTER = (
 )
 
 
-def _pause_box(vm, st: Settings, fr: WatchFrames) -> list[Ln]:
+def _pause_box(vm, st: Settings, fr: WatchFrames, w: int = HERO_W) -> list[Ln]:
     """O1: a yellow box that replaces the hero until the pause is resolved."""
-    iw = HERO_W - 4
+    iw = w - 4
     inner = [
         Ln(),
         L("BRIDGE PAUSED", "warn+").ctr(iw),
@@ -714,7 +755,7 @@ def _pause_box(vm, st: Settings, fr: WatchFrames) -> list[Ln]:
     ]
     inner += [Ln()] * (10 - len(inner))
     hp = vm.state.hp[vm.seat.value]
-    return frame(inner, HERO_W, L("needs you", "dim"), "warn", hp=hp, st=st,
+    return frame(inner, w, L("needs you", "dim"), "warn", hp=hp, st=st,
                  static_t=fr.static_t if hp == 1 else None)
 
 
@@ -734,35 +775,41 @@ def _footer(w: int) -> list[Ln]:
     return [L(r, "dim") for r in rows + [cur]]
 
 
-def build_lines(vm, st: Settings, fr: WatchFrames, w: int = W, big: bool = False) -> list[Ln]:
-    """The whole view on a grid `w` wide: side by side at W, stacked below that."""
+def build_lines(
+    vm, st: Settings, fr: WatchFrames, w: int = W, big: bool | int = False, h: int | None = None
+) -> list[Ln]:
+    """The whole view on a grid `w` wide: side by side at W and up (growing with `w`, and with
+    `h` when that is known and tall), stacked below that. `big` is the numeral multiplier."""
+    g = geo_for(w, h)
+    w = g.w
     done = vm.state.winner() is not None
     out = [_header(vm, st, fr, w)]
-    left = _recap(vm, st, fr) if done else _hero(vm, st, fr, big)
-    side = _right(vm, st, fr)
+    left = _recap(vm, st, fr, g.hero_w) if done else _hero(vm, st, fr, big, g.hero_w)
+    side = _right(vm, st, fr, g)
     if w < W:
-        out.extend(_fit(left, HERO_H + (BIG_EXTRA if big else 0)))
+        k = 2 if big is True else int(big)
+        out.extend(_fit(left, HERO_H + BIG_EXTRA * max(0, k - 1)))
         out.append(Ln())
-        out.extend(_fit(side, SIDE_H))
+        out.extend(_fit(side, g.side_h))
     else:
         if done:  # centre the recap over the top block plus the empty gun rows below it
-            left = [Ln() for _ in range(max(0, (SIDE_H + 5 - len(left)) // 2))] + left
-        out.extend(_fit(hcat([(HERO_W, left), (SIDE_W, side)], 2), SIDE_H))
+            left = [Ln() for _ in range(max(0, (g.side_h + 5 - len(left)) // 2))] + left
+        out.extend(_fit(hcat([(g.hero_w, left), (g.side_w, side)], 2), g.side_h))
     out.append(Ln())
     # a finished round has no gun to show; the rows stay so the footer keeps its place
-    out.extend(_fit([] if done else _shell_rows(vm, st, fr), 4))
+    out.extend(_fit([] if done else _shell_rows(vm, st, fr, w), 4))
     out.append(Ln())
-    events = list(vm.events[-3:]) or ["waiting for the first event"]
+    events = list(vm.events[-g.events:]) or ["waiting for the first event"]
     for i, text in enumerate(events):
         newest = i == len(events) - 1
         if newest and fr.event_text is not None:
             text = fr.event_text
         out.append(_event_line(text, newest))
-    out.extend(Ln() for _ in range(3 - len(events)))
+    out.extend(Ln() for _ in range(g.events - len(events)))
     out.append(Ln())
     out.extend(_footer(w))
     if vm.bridge_paused is not None:
-        overlay(out, _pause_box(vm, st, fr), 1, 0)
+        overlay(out, _pause_box(vm, st, fr, g.hero_w), 1, 0)
     tint = _tint_role(vm, st, fr)
     if tint is not None:
         _tint(out, tint)
@@ -770,25 +817,29 @@ def build_lines(vm, st: Settings, fr: WatchFrames, w: int = W, big: bool = False
 
 
 class _WatchView:
-    """Rich renderable: lays the view out for the width it is given and, when it is also told a
-    height, centres it vertically and draws the win-% numeral at 2x if the whole view still fits."""
+    """Rich renderable: lays the view out for the size it is given. It grows with the terminal
+    (up to WIDE_MAX columns), and when it is also told a height it centres vertically and draws
+    the win-% numeral at the largest multiplier (up to MAX_SCALE) that still fits the screen."""
 
     def __init__(self, vm, st: Settings, fr: WatchFrames) -> None:
         self.vm, self.st, self.fr = vm, st, fr
 
     def __rich_console__(self, console, options):
-        w = W if options.max_width >= W else NARROW_W
         h = options.height  # None outside the app: no centring, 1x numeral
-        lines = build_lines(self.vm, self.st, self.fr, w)
+        w = geo_for(options.max_width, h).w
+        lines = build_lines(self.vm, self.st, self.fr, w, h=h)
         if h is not None and self.vm.state.winner() is None and self.vm.bridge_paused is None:
-            bigger = build_lines(self.vm, self.st, self.fr, w, big=True)
-            if len(bigger) <= h:
-                lines = bigger
+            for k in range(MAX_SCALE, 1, -1):
+                bigger = build_lines(self.vm, self.st, self.fr, w, big=k, h=h)
+                if len(bigger) <= h:
+                    lines = bigger
+                    break
         if h is not None and len(lines) < h:
             lines = [Ln() for _ in range((h - len(lines)) // 2)] + lines
         yield Align(to_text(lines, self.st), "center", width=w)
 
 
 def render_watch(vm, settings: Settings, frames: WatchFrames | None = None) -> RenderableType:
-    """The watch view as a Rich renderable: 100 wide (centred) or stacked in 80 when narrower."""
+    """The watch view as a Rich renderable: 100 to 200 wide (growing with the terminal, centred)
+    or stacked in 80 when narrower."""
     return _WatchView(vm, settings, frames or WatchFrames())
