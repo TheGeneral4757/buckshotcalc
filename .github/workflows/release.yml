@@ -2,8 +2,12 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*.*.*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to build, e.g. v1.1.0
+        required: true
 
 permissions:
   contents: write
@@ -11,8 +15,13 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
 
       - uses: actions/setup-python@v5
         with:
@@ -25,7 +34,7 @@ jobs:
 
       - name: Check the wheel ships rules.toml
         # The solver is only as correct as rules.toml, and it is loaded from
-        # inside the package at runtime — a wheel without it installs fine and
+        # inside the package at runtime - a wheel without it installs fine and
         # then fails on first use.
         run: |
           python - <<'PY'
@@ -43,14 +52,44 @@ jobs:
           /tmp/smoke/bin/pip install dist/*.whl
           /tmp/smoke/bin/python -c "from buckshotcalc.engine.rules import default_rules; print('rules load ok:', default_rules().schema_version)"
 
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS
+
       - uses: actions/upload-artifact@v4
         with:
           name: dist
           path: dist/*
 
-      - name: Attach to the release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+      - name: Upload to the release
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes
+          gh release upload "$TAG" dist/* --clobber
+
+      # Release body: release-please notes with an Install block before the first "### "
+      # section and a footer.
+      - name: Add install block and footer
+        run: |
+          VERSION="${TAG#v}"
+          gh release view "$TAG" --json body -q .body > notes.md
+          grep -q '^### Install' notes.md && exit 0
+          sed -e "s/@VERSION@/$VERSION/g" -e "s/@TAG@/$TAG/g" .github/release-install.md > install.md
+          awk 'FNR==NR{ins=ins $0 "\n"; next} !done && /^### /{printf "%s\n", ins; done=1} {print} END{if(!done) printf "\n%s", ins}' install.md notes.md > body.md
+          printf '\n---\nMade by James Thiessen with Claude Code (Claude Opus 5.5). See the [AI use note](https://github.com/%s#notices).\n' "${{ github.repository }}" >> body.md
+          gh release edit "$TAG" --notes-file body.md
+
+  pypi:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
         with:
-          files: dist/*
-          generate_release_notes: true
+          name: dist
+          path: dist
+
+      - name: Drop the checksum file (PyPI takes only wheel and sdist)
+        run: rm -f dist/SHA256SUMS
+
+      - uses: pypa/gh-action-pypi-publish@release/v1
