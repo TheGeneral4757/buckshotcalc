@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0](https://github.com/TheGeneral4757/buckshotcalc/compare/v1.0.1...v1.1.0) (2026-12-06)
+
+
+### Features
+
+* **tui:** watch view grows with the terminal ([232c9e8](https://github.com/TheGeneral4757/buckshotcalc/commit/232c9e842e97e1041d4178f78647801e04a6b4de))
+
 ## [1.0.1](https://github.com/TheGeneral4757/buckshotcalc/compare/v1.0.0...v1.0.1) (2026-10-28)
 
 Windows and macOS support, and the solver's reload table now ships in the package.
