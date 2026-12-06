@@ -48,10 +48,10 @@ There are two ways to use it:
 
 Needs Python 3.11+. Pick one.
 
-**From PyPI** (recommended):
+**From the release wheel** (recommended): download it from the [Releases page](https://github.com/TheGeneral4757/buckshotcalc/releases), then:
 
 ```bash
-pipx install "buckshotcalc[tui]"        # or: uv tool install "buckshotcalc[tui]"
+pipx install "./buckshotcalc-X.Y.Z-py3-none-any.whl[tui]"
 buckshotcalc-tui                        # the TUI (use Windows Terminal on Windows)
 buckshotcalc --live 3 --blank 2 --hp 4 4 --max-hp 4 --items beer=1,handsaw=1
 ```
@@ -59,8 +59,6 @@ buckshotcalc --live 3 --blank 2 --hp 4 4 --max-hp 4 --items beer=1,handsaw=1
 Leave out `[tui]` for the calculator only.
 
 **From source** (needs git).
-
-Prefer a download? Grab the wheel from the [Releases page](https://github.com/TheGeneral4757/buckshotcalc/releases) and `pip install` it (add `[tui]` for the TUI, e.g. `pip install "buckshotcalc-1.0.0-py3-none-any.whl[tui]"`).
 
 **Calculator only** (no TUI, no dependencies):
 

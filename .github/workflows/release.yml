@@ -76,20 +76,3 @@ jobs:
           awk 'FNR==NR{ins=ins $0 "\n"; next} !done && /^### /{printf "%s\n", ins; done=1} {print} END{if(!done) printf "\n%s", ins}' install.md notes.md > body.md
           printf '\n---\nMade by James Thiessen with Claude Code (Claude Opus 5.5). See the [AI use note](https://github.com/%s#notices).\n' "${{ github.repository }}" >> body.md
           gh release edit "$TAG" --notes-file body.md
-
-  pypi:
-    needs: build
-    runs-on: ubuntu-latest
-    environment: pypi
-    permissions:
-      id-token: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: dist
-          path: dist
-
-      - name: Drop the checksum file (PyPI takes only wheel and sdist)
-        run: rm -f dist/SHA256SUMS
-
-      - uses: pypa/gh-action-pypi-publish@release/v1

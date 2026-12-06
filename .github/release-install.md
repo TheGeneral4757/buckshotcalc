@@ -1,8 +1,6 @@
 ### Install
 
-**From PyPI (recommended):** `pipx install "buckshotcalc[tui]"` or `uv tool install "buckshotcalc[tui]"`. Leave out `[tui]` for the calculator only. Needs Python 3.11 or newer on Linux, Windows or macOS.
-
-**From the wheel below:**
+**From the wheel below** (leave out `[tui]` for the calculator only; needs Python 3.11 or newer on Linux, Windows or macOS):
 
 ```sh
 curl -LO https://github.com/TheGeneral4757/buckshotcalc/releases/download/@TAG@/buckshotcalc-@VERSION@-py3-none-any.whl
