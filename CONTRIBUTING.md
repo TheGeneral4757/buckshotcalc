@@ -41,6 +41,13 @@ Before opening a pull request, please keep to the project's design rules:
 A change to `rules.toml` or to engine logic invalidates the cached reload table.
 It must be rebuilt (`buckshotcalc --build`) before results are compared.
 
+### Commit messages
+
+Use [Conventional Commits](https://www.conventionalcommits.org/): `feat`, `fix`,
+`perf`, `docs`, `chore`, `ci`, `refactor` or `test`, with an optional scope, for
+example `feat(tui): ...` or `fix(solver): ...`. release-please builds the
+changelog and the next version number from them.
+
 ### Development setup
 
 ```bash

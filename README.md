@@ -1,7 +1,16 @@
-# BuckshotCalc
+<p align="center"><img src="assets/logo.svg" width="96" alt="BuckshotCalc logo"></p>
 
-An exact expectimax solver for Buckshot Roulette, with an optional live TUI.
-MIT licensed.
+<h1 align="center">BuckshotCalc</h1>
+
+<p align="center">An exact expectimax solver for Buckshot Roulette, with an optional live TUI.</p>
+
+<p align="center">
+  <a href="https://github.com/TheGeneral4757/buckshotcalc/releases/latest"><img src="https://img.shields.io/github/v/release/TheGeneral4757/buckshotcalc?color=c0392b" alt="Latest release"></a>
+  <a href="https://github.com/TheGeneral4757/buckshotcalc/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/TheGeneral4757/buckshotcalc/ci.yml?branch=main&label=CI" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/TheGeneral4757/buckshotcalc" alt="MIT license"></a>
+  <img src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS-informational" alt="Linux, Windows and macOS">
+  <img src="https://img.shields.io/badge/python-3.11%2B-blue" alt="Python 3.11+">
+</p>
 
 > **Notice:** this software was written entirely by AI (Claude Code) under the
 > direction of James Thiessen. It is provided as-is, without warranty, and is not
@@ -26,9 +35,30 @@ There are two ways to use it:
 - **The TUI**: a terminal app that tracks a whole round as you type in events,
   or follows the game live through an optional mod.
 
+## Features
+
+- **Exact, not a heuristic.** Full expectimax over the game tree against the Dealer's known policy; maximises `P(win the round)`.
+- **Every move ranked.** Items, shots and gambles, with wasted moves flagged.
+- **Calculator with no dependencies.** CLI and Python library, standard library only.
+- **Live TUI.** Tracks a whole round as you type events, or follows the game through an optional mod. It adapts to terminal size: wide terminals get a larger layout.
+- **Shipped reload table.** Nothing to precompute for the default rules.
+- **Linux, Windows and macOS**, Python 3.11+.
+
 ## Quick start
 
-Needs Python 3.11+ and git. Pick one.
+Needs Python 3.11+. Pick one.
+
+**From PyPI** (recommended):
+
+```bash
+pipx install "buckshotcalc[tui]"        # or: uv tool install "buckshotcalc[tui]"
+buckshotcalc-tui                        # the TUI (use Windows Terminal on Windows)
+buckshotcalc --live 3 --blank 2 --hp 4 4 --max-hp 4 --items beer=1,handsaw=1
+```
+
+Leave out `[tui]` for the calculator only.
+
+**From source** (needs git).
 
 Prefer a download? Grab the wheel from the [Releases page](https://github.com/TheGeneral4757/buckshotcalc/releases) and `pip install` it (add `[tui]` for the TUI, e.g. `pip install "buckshotcalc-1.0.0-py3-none-any.whl[tui]"`).
 
@@ -110,7 +140,7 @@ print(solver.evaluate(state).value)
 ## The TUI in detail
 
 Install with `pip install ".[tui]"` (or let `./start.sh` do it), then run
-`buckshotcalc-tui` or `./start.sh --calc-only`. In the calc, `ctrl+t` builds the
+`buckshotcalc-tui` or `./start.sh --calc-only`. The layout follows the terminal size: wide terminals get a larger layout, and narrow ones fall back to a compact one. In the calc, `ctrl+t` builds the
 reload table if it is missing.
 
 ### Reload table
